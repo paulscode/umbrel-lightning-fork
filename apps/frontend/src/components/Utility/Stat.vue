@@ -15,7 +15,7 @@
             <CountUp
               :value="{
                 endVal: numberValue,
-                decimalPlaces: hasDecimals ? 5 : 0,
+                decimalPlaces: decimals !== null ? decimals : hasDecimals ? 5 : 0,
               }"
               :suffix="numberSuffix"
               countOnLoad
@@ -59,7 +59,7 @@
           }}{{ change.suffix }}
         </span>
       </div>
-      <div class="block" v-else>
+      <div class="block" v-else-if="!compact">
         <span style="opacity: 0;">.</span>
       </div>
     </div>
@@ -83,6 +83,18 @@ export default {
     title: String,
     value: Number,
     suffix: String,
+    // No blank line kept under the value for a change that this stat never
+    // shows, where space is short.
+    compact: {
+      type: Boolean,
+      default: false,
+    },
+    // Decimal places to show, overriding hasDecimals' five: a routing fee
+    // is often a fraction of a sat.
+    decimals: {
+      type: Number,
+      default: null,
+    },
     abbreviateValue: {
       type: Boolean,
       default: false,

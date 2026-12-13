@@ -84,6 +84,9 @@
             <b-dropdown-item href="#" v-b-modal.peers-modal
               >Peers</b-dropdown-item
             >
+            <b-dropdown-item href="#" v-b-modal.routing-modal
+              >Routing</b-dropdown-item
+            >
             <b-dropdown-item href="#" v-b-modal.offers-modal
               >Lightning offers</b-dropdown-item
             >
@@ -220,6 +223,7 @@
               <b-col col cols="6">
                 <stat
                   title="Max Send"
+                  compact
                   :value="maxSend | unit"
                   :suffix="unit | formatUnit"
                   :hasDecimals="unit === 'btc'"
@@ -229,12 +233,54 @@
               <b-col col cols="6">
                 <stat
                   title="Max Receive"
+                  compact
                   :value="maxReceive | unit"
                   :suffix="unit | formatUnit"
                   :hasDecimals="unit === 'btc'"
                   abbreviateValue
                 ></stat>
               </b-col>
+              <!-- Routing, the last 30 days: opens the routing history.
+                   Hidden when the node can't say. -->
+              <template v-if="routing30d.forwards !== null">
+                <b-col col cols="6">
+                  <div
+                    v-b-modal.routing-modal
+                    class="peers-stat"
+                    role="button"
+                    tabindex="0"
+                    title="Payments routed through your node in the last 30 days"
+                    @keydown.enter.prevent="$bvModal.show('routing-modal')"
+                    @keydown.space.prevent="$bvModal.show('routing-modal')"
+                  >
+                    <stat
+                      title="Forwards, 30 days"
+                      compact
+                      :value="routing30d.forwards"
+                      suffix=""
+                    ></stat>
+                  </div>
+                </b-col>
+                <b-col col cols="6">
+                  <div
+                    v-b-modal.routing-modal
+                    class="peers-stat"
+                    role="button"
+                    tabindex="0"
+                    title="Fees your node earned routing payments in the last 30 days"
+                    @keydown.enter.prevent="$bvModal.show('routing-modal')"
+                    @keydown.space.prevent="$bvModal.show('routing-modal')"
+                  >
+                    <stat
+                      title="Earned, 30 days"
+                      compact
+                      :value="routing30d.feeMsat === -1 ? -1 : routing30d.feeMsat / 1000"
+                      :decimals="routingDecimals"
+                      :suffix="routingUnit"
+                    ></stat>
+                  </div>
+                </b-col>
+              </template>
             </b-row>
           </div>
         </card-widget>
@@ -368,6 +414,7 @@
     <node-id-modal />
     <offers-modal />
     <peers-modal />
+    <routing-modal />
     <mobile-app-modal />
     <mempool-modal />
     <bitcoin-invoices-modal />
@@ -399,6 +446,8 @@ import ChannelList from "@/components/Channels/List";
 import ChannelOpen from "@/components/Channels/Open";
 import OffersModal from "@/views/Home/OffersModal";
 import PeersModal from "@/views/Home/PeersModal";
+import RoutingModal from "@/views/Home/RoutingModal";
+import { feeDecimals, feeUnit } from "@/helpers/routing.js";
 import MacaroonsModal from "@/views/Home/MacaroonsModal";
 import MobileAppModal from "@/views/Home/MobileAppModal";
 import MempoolModal from "@/views/Home/MempoolModal";
@@ -456,6 +505,7 @@ export default {
       recoveryInfo: state => state.lightning.recoveryInfo,
       numActiveChannels: state => state.lightning.numActiveChannels,
       maxReceive: state => state.lightning.maxReceive,
+      routing30d: state => state.lightning.routing30d,
       maxSend: state => state.lightning.maxSend,
       numPeers: state => state.lightning.numPeers,
       alias: state => state.lightning.alias,
@@ -498,6 +548,13 @@ export default {
     // else is not painted.
     nodeColor() {
       return /^#[0-9a-fA-F]{6}$/.test(this.color || "") ? this.color : "";
+    },
+    // The same decimals and unit as the Routing window gives a fee.
+    routingDecimals() {
+      return this.routing30d.feeMsat > 0 ? feeDecimals(this.routing30d.feeMsat) : 0;
+    },
+    routingUnit() {
+      return feeUnit(this.routing30d.feeMsat);
     },
     isStartOS() {
       return this.platform === "startos";
@@ -671,6 +728,7 @@ export default {
       this.$store.dispatch("lightning/getRecoveryInfo");
       this.$store.dispatch("lightning/getTransactions");
       this.$store.dispatch("lightning/getChannels");
+      this.$store.dispatch("lightning/getRouting30d");
       this.$store.dispatch("lightning/getLndPageData");
       this.$store.dispatch("system/getLocalExplorerUrl");
       this.$store.dispatch("system/getMempool");
@@ -692,6 +750,7 @@ export default {
       this.$store.dispatch("lightning/getSync");
       this.$store.dispatch("lightning/getTransactions");
       this.$store.dispatch("lightning/getLndPageData");
+      this.$store.dispatch("lightning/getRouting30d");
     },
     onVisible() {
       if (!document.hidden) {
@@ -780,6 +839,7 @@ export default {
     ChannelManage,
     OffersModal,
     PeersModal,
+    RoutingModal,
     MacaroonsModal,
     MobileAppModal,
     MempoolModal,

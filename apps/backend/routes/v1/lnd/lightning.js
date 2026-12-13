@@ -4,6 +4,9 @@ const router = express.Router();
 const lightningLogic = require("logic/lightning.js");
 const validator = require("utils/validator.js");
 const safeHandler = require("utils/safeHandler");
+const { createRouting } = require("logic/routing.js");
+const { isPeriod, canonicalZone } = require("utils/routing.js");
+const { ValidationError } = require("models/errors.js");
 
 router.post(
   "/addInvoice",
@@ -21,6 +24,35 @@ router.post(
     return await lightningLogic
       .addInvoice(amt, memo)
       .then(invoice => res.json(invoice));
+  })
+);
+
+// The Routing view: forwards and fees over a period (24h, 7d, 30d, 1y),
+// in the viewer's time zone (tz: an IANA name such as Europe/Berlin), with
+// the forwards before `before` (a forward's time in ns), `limit` of them. fresh=1 reads the log
+// again unless it was read in the last few seconds.
+const routing = createRouting();
+router.get(
+  "/routing",
+  safeHandler(async (req, res) => {
+    const period = String(req.query.period || "30d");
+    // A zone this server's Node doesn't know (newer than its time zone data)
+    // falls back to UTC, which the answer names, rather than failing.
+    const asked = String(req.query.tz || "UTC");
+    const tz = canonicalZone(asked) || "UTC";
+    const before = req.query.before === undefined ? undefined : String(req.query.before);
+    const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
+    if (!isPeriod(period)) {
+      throw new ValidationError("Unknown period", 400);
+    }
+    if (before !== undefined && !/^[1-9][0-9]{0,19}$/.test(before)) {
+      throw new ValidationError("Bad page cursor", 400);
+    }
+    if (!Number.isInteger(limit) || limit < 0 || limit > 100) {
+      throw new ValidationError("Bad page size", 400);
+    }
+    const answer = await routing.get({ period, tz, before, limit, fresh: req.query.fresh === "1" });
+    res.json({ ...answer, zoneUnknown: tz === "UTC" && canonicalZone(asked) !== "UTC" ? asked.slice(0, 64) : "" });
   })
 );
 

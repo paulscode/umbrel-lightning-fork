@@ -48,6 +48,10 @@ const state = () => ({
   uris: [],
   numPendingChannels: 0,
   numActiveChannels: -1,
+  // What the node forwarded for other nodes in the last 30 days, for the
+  // Summary card: -1 while loading.
+  routing30d: { forwards: -1, feeMsat: -1 },
+  routing30dAt: 0,
   numPeers: -1,
   channels: [
     { type: "loading" },
@@ -103,6 +107,16 @@ const mutations = {
 
   setNumPeers(state, numPeers) {
     state.numPeers = numPeers;
+  },
+
+  setRouting30d(state, totals) {
+    state.routing30d = totals
+      ? { forwards: Number(totals.forwards) || 0, feeMsat: Number(totals.feeMsat) || 0 }
+      : { forwards: null, feeMsat: null };
+  },
+
+  setRouting30dAt(state, at) {
+    state.routing30dAt = at;
   },
 
   setNumActiveChannels(state, numActiveChannels) {
@@ -283,6 +297,37 @@ const actions = {
 
     if (balance) {
       commit("setBalance", { confirmed: balance.balance });
+    }
+  },
+
+  // The last 30 days' routing totals, in the viewer's time zone, for the
+  // Summary card: asked at most every five minutes (the page polls every few
+  // seconds, and on a busy node each answer reads a month of the log). Unknown (null) when the node can't say, which hides the row
+  // rather than leaving it loading.
+  async getRouting30d({ commit, state }) {
+    const now = Date.now();
+    if (state.routing30dAt && now - state.routing30dAt < 5 * 60 * 1000) {
+      return;
+    }
+    commit("setRouting30dAt", now);
+    let tz = "UTC";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch (error) {
+      tz = "UTC";
+    }
+    try {
+      const res = await API.getStrict(
+        `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?period=30d&limit=0&tz=${encodeURIComponent(tz)}`
+      );
+      commit("setRouting30d", res && res.totals);
+    } catch (error) {
+      if (state.routing30d.forwards === -1) {
+        commit("setRouting30d", null);
+      }
+      // Asked again in about half a minute, not five (a locked wallet at
+      // page load, for one).
+      commit("setRouting30dAt", now - 4.5 * 60 * 1000);
     }
   },
 

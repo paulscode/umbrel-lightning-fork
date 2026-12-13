@@ -109,3 +109,20 @@ test("coinbase maturity fields carry lnd's numbers", () => {
     }
   }
 });
+
+// The Routing view: forwards' msat amounts and time, and the scids a
+// forward can name, with lnd's numbers.
+test("routing fields carry lnd's numbers", () => {
+  const want = {
+    ForwardingEvent: { amt_in_msat: 9, amt_out_msat: 10, timestamp_ns: 11 },
+    ForwardingHistoryRequest: { num_max_events: 4 },
+    Channel: { alias_scids: 31, zero_conf_confirmed_scid: 33 },
+    ChannelCloseSummary: { alias_scids: 14, zero_conf_confirmed_scid: 15 },
+  };
+  for (const [message, fields] of Object.entries(want)) {
+    const have = fieldsOf([message]);
+    for (const [name, id] of Object.entries(fields)) {
+      assert.deepEqual(have.find((f) => f.name === name), { name, id }, `${message}.${name}`);
+    }
+  }
+});

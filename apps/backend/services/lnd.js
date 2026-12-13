@@ -135,14 +135,16 @@ async function initializeRPCClient() {
     });
 }
 
-async function promiseify(rpcObj, rpcFn, payload, description) {
+// raw: answer the response as lnd's snake_case, skipping the camelCase copy,
+// which on a big response (10,000 forwards) blocks the process for a while.
+async function promiseify(rpcObj, rpcFn, payload, description, { raw = false } = {}) {
   return new Promise((resolve, reject) => {
     try {
       rpcFn.call(rpcObj, payload, (error, grpcResponse) => {
         if (error) {
           reject(new LndError(`Unable to ${description}`, error));
         } else {
-          resolve(camelizeKeys(grpcResponse, "_"));
+          resolve(raw ? grpcResponse : camelizeKeys(grpcResponse, "_"));
         }
       });
     } catch (error) {
@@ -387,19 +389,26 @@ function getFeeReport() {
   );
 }
 
-function getForwardingEvents(startTime, endTime, indexOffset) {
+// lnd's forwarding log between two times (seconds), from indexOffset, at most
+// numMaxEvents of them (lnd's default is 100; it allows 50000). With raw,
+// in lnd's snake_case field names.
+function getForwardingEvents(startTime, endTime, indexOffset, numMaxEvents, { raw = false } = {}) {
   const rpcPayload = {
     start_time: startTime,
     end_time: endTime,
     index_offset: indexOffset,
   };
+  if (numMaxEvents) {
+    rpcPayload.num_max_events = numMaxEvents;
+  }
 
   return initializeRPCClient().then(({ lightning }) =>
     promiseify(
       lightning,
       lightning.ForwardingHistory,
       rpcPayload,
-      "get forwarding events"
+      "get forwarding events",
+      { raw }
     )
   );
 }

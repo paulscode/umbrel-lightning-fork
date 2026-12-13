@@ -1357,6 +1357,11 @@ message Channel {
 
     /// The short channel id the channel was opened with; chan_id is the current one.
     uint64 original_chan_id = 1006 [json_name = "original_chan_id"];
+
+    /// The channel's alias short channel ids, and its confirmed one for a
+    /// zero-conf channel: forwards over it can name any of them.
+    repeated uint64 alias_scids = 31;
+    uint64 zero_conf_confirmed_scid = 33;
 }
 
 /*
@@ -1669,6 +1674,10 @@ message ChannelCloseSummary {
 
     /// The outpoint the channel was opened with, when a splice moved it.
     string original_channel_point = 1002 [json_name = "original_channel_point"];
+
+    /// As on Channel: the closed channel's alias and confirmed scids.
+    repeated uint64 alias_scids = 14;
+    uint64 zero_conf_confirmed_scid = 15;
 }
 
 message ClosedChannelsRequest {
@@ -2985,6 +2994,11 @@ message ForwardingEvent {
 
     /// The total fee (in milli-satoshis) that this payment circuit carried.
     uint64 fee_msat = 8 [json_name = "fee_msat"];
+
+    /// The amounts in and out, in millisatoshis, and when, in nanoseconds.
+    uint64 amt_in_msat = 9;
+    uint64 amt_out_msat = 10;
+    uint64 timestamp_ns = 11;
 
     // TODO(roasbeef): add settlement latency?
     //  * use FPE on the chan id?
