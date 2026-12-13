@@ -4,17 +4,21 @@
 // (utils/routing.js), keeping only the newest forwards for the list, so a busy
 // node's totals count every forward without holding them all.
 //
-// A period's answer is kept for a minute, per period and time zone, and a
-// read already running is shared, so the page polling, the window and a
-// second tab don't each read the log. A few answers are kept at most.
+// The log is read once per period, whatever the viewer's time zone, and
+// each viewer's columns are built from that read. One read runs at a time
+// in the whole process, so many viewers, or a script, can't start many at
+// once. An answer is kept for a minute (ten seconds when the channels
+// couldn't be listed, so peers get their names back soon), and a read
+// already running or waiting is shared.
 
-const { isPeriod, peerMap, createSummary } = require("utils/routing.js");
+const { isPeriod, PERIODS, peerMap, createLog, columns } = require("utils/routing.js");
 
-const PAGE = 10000; // events per read; lnd allows up to 50000
+const PAGE = 5000; // events per read
+const MAX_PAGES = 4000; // 20 million forwards: a guard, not a limit reached
 const KEEP = 5000; // newest forwards held for the list
 const CACHE_MS = 60 * 1000;
+const UNNAMED_MS = 10 * 1000;
 const FRESH_MS = 5 * 1000; // a refresh asked for sooner still gets the kept answer
-const CACHED = 12; // answers kept at most
 const ALIAS_MS = 10 * 60 * 1000;
 
 // A peer picks its own alias: shown as text only, without the control and
@@ -27,79 +31,94 @@ function cleanAlias(alias) {
 
 // lnd is required when first used, so tests can run without the gRPC module.
 function createRouting({ lnd = () => require("services/lnd.js"), now = () => Date.now() } = {}) {
-  const cache = new Map(); // period|tz -> { at, data }
-  const running = new Map(); // period|tz -> promise
+  const cache = new Map(); // period -> { at, data }
+  const running = new Map(); // period -> promise
   const aliases = new Map(); // pubkey -> { at, alias }
+  let queue = Promise.resolve(); // one read at a time
 
-  async function read(periodName, tz) {
+  const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
+
+  // A forward's time in nanoseconds, as a BigInt.
+  const nsOf = (e) => {
+    const ns = String(e.timestamp_ns || e.timestampNs || "");
+    return /^[0-9]+$/.test(ns) && ns !== "0" ? BigInt(ns) : BigInt(Number(e.timestamp || 0)) * 1000000000n;
+  };
+
+  // The seconds part of a forward's nanosecond time.
+  const secondOf = (e) => {
+    const ns = String(e.timestamp_ns || e.timestampNs || "");
+    return ns.length > 9 ? Number(ns.slice(0, -9)) : Number(e.timestamp || 0);
+  };
+
+  async function read(periodName) {
     const nowMs = now();
+    const start = nowMs - PERIODS[periodName].span;
     // Without the channels, peers can't be named: the answer is still
-    // given, but not kept, so the next ask tries again.
+    // given, and kept only briefly.
     let named = true;
     const [open, closed] = await Promise.all([
       lnd().getOpenChannels().catch(() => { named = false; return []; }),
       lnd().getClosedChannels().catch(() => { named = false; return []; }),
     ]);
     const peers = peerMap(open, closed);
-    const summary = createSummary({
-      period: periodName,
-      nowMs,
-      tz,
-      keep: KEEP,
-      peerOf: (scid) => peers.get(scid) || "",
-    });
-    const { start } = summary.result();
-    // lnd's index offset counts from the start time, which stays fixed
-    // across the pages, so none is skipped or read twice.
-    let offset = 0;
-    for (;;) {
-      const res = await lnd().getForwardingEvents(Math.floor(start / 1000), Math.ceil(nowMs / 1000), offset, PAGE);
-      const page = (res && res.forwardingEvents) || [];
-      for (const e of page) {
-        summary.add(e);
+    const log = createLog({ start, end: nowMs, keep: KEEP, peerOf: (scid) => peers.get(scid) || "" });
+    // lnd skips index_offset records from start_time on every call, so the
+    // start moves up to the last forward's second and the offset counts only
+    // the forwards already read in that second: each page costs its own
+    // length, not everything before it.
+    const endSec = Math.ceil(nowMs / 1000);
+    let fromSec = Math.floor(start / 1000);
+    let skip = 0;
+    let lastNs = -1n; // the newest forward read so far
+    for (let pages = 0; pages < MAX_PAGES; pages++) {
+      const res = await lnd().getForwardingEvents(fromSec, endSec, skip, PAGE, { raw: true });
+      const page = (res && (res.forwarding_events || res.forwardingEvents)) || [];
+      // A page that ends no later than the last one read is the log
+      // answering what it already gave: stop rather than count it again.
+      const pageEnd = page.length ? nsOf(page[page.length - 1]) : lastNs;
+      if (page.length && pageEnd <= lastNs) {
+        break;
       }
+      for (const e of page) {
+        log.add(e);
+      }
+      lastNs = pageEnd;
       if (page.length < PAGE) {
         break;
       }
-      offset = Number(res.lastOffsetIndex) || offset + page.length;
-    }
-    return { ...summary.result(), named };
-  }
-
-  function remember(key, data) {
-    const t = now();
-    for (const [k, v] of cache) {
-      if (t - v.at >= CACHE_MS) {
-        cache.delete(k);
+      const lastSec = secondOf(page[page.length - 1]);
+      let inLast = 0;
+      for (let k = page.length - 1; k >= 0 && secondOf(page[k]) === lastSec; k--) {
+        inLast += 1;
       }
+      const nextSkip = lastSec === fromSec ? skip + inLast : inLast;
+      if (!(lastSec > fromSec || nextSkip > skip)) {
+        break; // the log answered the same page again: stop rather than spin
+      }
+      fromSec = lastSec;
+      skip = nextSkip;
+      await yieldTurn();
     }
-    // Deleted first, so the newest answer is the last to be dropped.
-    cache.delete(key);
-    cache.set(key, { at: t, data });
-    while (cache.size > CACHED) {
-      cache.delete(cache.keys().next().value);
-    }
+    return { ...log.result(), named };
   }
 
-  function period(periodName, tz, fresh) {
-    const key = `${periodName}|${tz}`;
-    const hit = cache.get(key);
+  function period(periodName, fresh) {
+    const hit = cache.get(periodName);
     const age = hit ? now() - hit.at : Infinity;
-    if (hit && age < (fresh ? FRESH_MS : CACHE_MS)) {
+    const ttl = hit && !hit.data.named ? UNNAMED_MS : CACHE_MS;
+    if (hit && age < (fresh ? Math.min(FRESH_MS, ttl) : ttl)) {
       return Promise.resolve(hit.data);
     }
-    if (running.has(key)) {
-      return running.get(key);
+    if (running.has(periodName)) {
+      return running.get(periodName);
     }
-    const p = read(periodName, tz)
+    const p = (queue = queue.catch(() => {}).then(() => read(periodName)))
       .then((data) => {
-        if (data.named) {
-          remember(key, data);
-        }
+        cache.set(periodName, { at: now(), data });
         return data;
       })
-      .finally(() => running.delete(key));
-    running.set(key, p);
+      .finally(() => running.delete(periodName));
+    running.set(periodName, p);
     return p;
   }
 
@@ -123,17 +142,18 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     return alias;
   }
 
-  // The view's answer: the period's totals, columns and top peers, and the
-  // forwards before `before` (ns, a string; all when absent), newest first, `limit` of
-  // them, each peer with its alias. `listed` is how many of the period's
-  // newest forwards can be listed at all.
+  // The view's answer: the period's totals, its columns in the viewer's
+  // zone, top peers, and the forwards before `before` (ns, a string; all when
+  // absent), newest first, `limit` of them, each peer with its alias.
+  // `listed` is how many of the period's newest forwards can be listed.
   async function get({ period: periodName = "30d", tz = "UTC", before, limit = 25, fresh = false } = {}) {
     if (!isPeriod(periodName)) {
       throw new Error(`Unknown period: ${periodName}`);
     }
-    const data = await period(periodName, tz, fresh);
+    const data = await period(periodName, fresh);
+    const { unit, buckets } = columns(data, periodName, tz);
     // The cursor is the last listed forward's time in nanoseconds, as lnd
-    // records it: two forwards rarely share one, where a millisecond could.
+    // records it: no two forwards in the log share one.
     const after = before === undefined ? data.forwards : data.forwards.filter((f) => BigInt(f.ns) < BigInt(before));
     const page = after.slice(0, limit);
     const keys = new Set();
@@ -149,12 +169,13 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     await Promise.all([...keys].map(async (k) => { names[k] = await aliasOf(k); }));
     const named = (peer) => ({ ...peer, alias: peer.pubkey ? names[peer.pubkey] || "" : "" });
     return {
-      period: data.period,
-      unit: data.unit,
+      period: periodName,
+      unit,
+      tz,
       start: data.start,
       end: data.end,
       totals: data.totals,
-      buckets: data.buckets,
+      buckets,
       topPeers: data.topPeers.map(named),
       forwards: page.map((f) => ({ ...f, in: named(f.in), out: named(f.out) })),
       more: after.length > page.length,

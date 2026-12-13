@@ -48,6 +48,10 @@
       </div>
 
       <small v-if="error" class="text-danger d-block mb-3">{{ error }}</small>
+      <small v-if="data && data.zoneUnknown" class="text-muted d-block mb-3"
+        >Times here are in UTC: this node doesn't know your time zone
+        ({{ data.zoneUnknown }}).</small
+      >
 
       <div v-if="!data && loading" class="text-muted py-4 text-center">Loading routing history…</div>
 
@@ -293,6 +297,9 @@ export default {
     topLabel() {
       return this.byFee ? this.fee(this.top) : `${this.top.toLocaleString()} forwards`;
     },
+  },
+  beforeDestroy() {
+    clearInterval(this.ticker);
   },
   methods: {
     open() {

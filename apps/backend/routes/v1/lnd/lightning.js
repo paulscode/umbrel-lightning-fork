@@ -36,14 +36,14 @@ router.get(
   "/routing",
   safeHandler(async (req, res) => {
     const period = String(req.query.period || "30d");
-    const tz = canonicalZone(String(req.query.tz || "UTC"));
+    // A zone this server's Node doesn't know (newer than its time zone data)
+    // falls back to UTC, which the answer names, rather than failing.
+    const asked = String(req.query.tz || "UTC");
+    const tz = canonicalZone(asked) || "UTC";
     const before = req.query.before === undefined ? undefined : String(req.query.before);
     const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
     if (!isPeriod(period)) {
       throw new ValidationError("Unknown period", 400);
-    }
-    if (!tz) {
-      throw new ValidationError("Unknown time zone", 400);
     }
     if (before !== undefined && !/^[1-9][0-9]{0,19}$/.test(before)) {
       throw new ValidationError("Bad page cursor", 400);
@@ -51,7 +51,8 @@ router.get(
     if (!Number.isInteger(limit) || limit < 0 || limit > 100) {
       throw new ValidationError("Bad page size", 400);
     }
-    res.json(await routing.get({ period, tz, before, limit, fresh: req.query.fresh === "1" }));
+    const answer = await routing.get({ period, tz, before, limit, fresh: req.query.fresh === "1" });
+    res.json({ ...answer, zoneUnknown: tz === "UTC" && canonicalZone(asked) !== "UTC" ? asked.slice(0, 64) : "" });
   })
 );
 

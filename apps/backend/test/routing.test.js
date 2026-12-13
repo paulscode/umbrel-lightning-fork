@@ -157,42 +157,6 @@ function stubLnd({ pages, aliases = {}, closed = [], slow = 0 }) {
   };
 }
 
-test("the view pages through lnd's log, names peers, and pages its forwards by cursor", async () => {
-  const many = Array.from({ length: 10000 }, (_, i) => ev(60 - i * 0.001, "200", 1));
-  const { lnd, calls } = stubLnd({ pages: [many, [ev(1, "300", 5)]], aliases: { A: "Alice", B: "B‮ob" } });
-  let clock = NOW;
-  const routing = createRouting({ lnd: () => lnd, now: () => clock });
-  const first = await routing.get({ period: "30d", tz: TZ, limit: 2 });
-  // Two reads, from one fixed start: the first page was full.
-  assert.equal(calls.reads.length, 2);
-  assert.equal(calls.reads[1].offset, 10000);
-  assert.equal(calls.reads[1].start, calls.reads[0].start);
-  assert.equal(calls.reads[0].start, Math.floor((NOW - 30 * DAY) / 1000));
-  assert.equal(first.totals.forwards, 10001);
-  assert.equal(first.listed, 5000);
-  assert.equal(first.more, true);
-  assert.equal(first.forwards.length, 2);
-  assert.equal(first.forwards[0].in.alias, "Alice");
-  // A peer's bidirectional override is taken out of its alias.
-  assert.equal(first.topPeers[0].alias, "Bob");
-
-  // The next page, from the last one listed: no new reads, aliases kept.
-  const lookups = calls.nodeInfo;
-  const second = await routing.get({ period: "30d", tz: TZ, before: first.forwards[1].ns, limit: 2 });
-  assert.equal(calls.reads.length, 2);
-  assert.equal(calls.nodeInfo, lookups);
-  assert.ok(BigInt(second.forwards[0].ns) < BigInt(first.forwards[1].ns));
-  assert.notEqual(second.forwards[0].ns, first.forwards[1].ns);
-
-  // Within a minute the kept answer serves; after it, the log is read again.
-  clock += 59000;
-  await routing.get({ period: "30d", tz: TZ });
-  assert.equal(calls.reads.length, 2);
-  clock += 2000;
-  await routing.get({ period: "30d", tz: TZ });
-  assert.equal(calls.reads.length, 3);
-});
-
 test("reads running at once are shared, and a refresh reads again after a few seconds", async () => {
   const { lnd, calls } = stubLnd({ pages: [[ev(5, "200", 3)], [ev(5, "200", 3)], [ev(5, "200", 3)]], slow: 20 });
   let clock = NOW;
@@ -205,22 +169,6 @@ test("reads running at once are shared, and a refresh reads again after a few se
   clock += 3000;
   await routing.get({ period: "7d", tz: TZ, fresh: true });
   assert.equal(calls.reads.length, 2);
-});
-
-test("only a few answers are kept", async () => {
-  const { lnd, calls } = stubLnd({ pages: [] });
-  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
-  const zones = ["UTC", "Europe/Berlin", "America/Chicago", "Asia/Tokyo", "Australia/Sydney", "Europe/London", "America/New_York", "Asia/Kolkata", "Africa/Lagos", "America/Sao_Paulo", "Pacific/Auckland", "Asia/Dubai", "Europe/Paris", "America/Denver"];
-  for (const z of zones) {
-    await routing.get({ period: "24h", tz: z, limit: 0 });
-  }
-  const reads = calls.reads.length;
-  // The first zone was dropped to keep at most 12: asked again, it reads.
-  await routing.get({ period: "24h", tz: "UTC", limit: 0 });
-  assert.equal(calls.reads.length, reads + 1);
-  // The latest is still kept.
-  await routing.get({ period: "24h", tz: "America/Denver", limit: 0 });
-  assert.equal(calls.reads.length, reads + 1);
 });
 
 test("closed channels still name their peer", async () => {
@@ -254,21 +202,6 @@ test("time zone names are taken canonically", () => {
   assert.equal(canonicalZone("Mars/Olympus"), "");
 });
 
-test("an answer read without the channel list is not kept", async () => {
-  const { lnd, calls } = stubLnd({ pages: [[ev(5, "200", 3)], [ev(5, "200", 3)]] });
-  let fail = true;
-  lnd.getClosedChannels = async () => {
-    if (fail) throw new Error("busy");
-    return [];
-  };
-  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
-  const a = await routing.get({ period: "7d", tz: TZ });
-  assert.equal(a.forwards[0].out.alias !== undefined, true);
-  fail = false;
-  await routing.get({ period: "7d", tz: TZ });
-  assert.equal(calls.reads.length, 2, "asked again, it read again");
-});
-
 test("a 24-hour period starting inside a repeated hour starts where it should", () => {
   const cases = [
     // New York falls back at 06:00 UTC on 1 November: 05:30 UTC is in the
@@ -298,26 +231,150 @@ test("a 24-hour period starting inside a repeated hour starts where it should", 
   assert.equal(two.label.toH, 3);
 });
 
-test("pages read against a log that honours the offset count every forward once", async () => {
-  const log = Array.from({ length: 23456 }, (_, i) => ev(600 - i * 0.02, i % 2 ? "200" : "100", 1));
-  const reads = [];
-  const lnd = {
-    getForwardingEvents: async (start, end, offset, max) => {
-      reads.push(offset);
-      const inRange = log.filter((e) => {
-        const t = Number(BigInt(e.timestampNs) / 1000000000n);
-        return t >= start && t <= end;
-      });
-      const page = inRange.slice(offset, offset + max);
-      return { forwardingEvents: page, lastOffsetIndex: String(offset + page.length) };
+
+// A stub of lnd's forwarding log that answers as lnd does: from start_time
+// (seconds, inclusive) to end_time, skipping index_offset of those, at most
+// num_max_events. It counts the records lnd would walk.
+function logStub(events, extra = {}) {
+  const calls = { reads: [], walked: 0, nodeInfo: 0 };
+  const sec = (e) => Number(BigInt(e.timestampNs) / 1000000000n);
+  return {
+    calls,
+    lnd: {
+      getForwardingEvents: async (start, end, offset, max) => {
+        calls.reads.push({ start, end, offset, max });
+        const inRange = events.filter((e) => sec(e) >= start && sec(e) <= end);
+        const page = inRange.slice(offset, offset + max);
+        calls.walked += offset + page.length;
+        return { forwarding_events: page, last_offset_index: String(offset + page.length) };
+      },
+      getOpenChannels: async () => [{ chanId: "100", remotePubkey: "A" }, { chanId: "200", remotePubkey: "B" }],
+      getClosedChannels: async () => [],
+      getNodeInfo: async (pubkey) => {
+        calls.nodeInfo += 1;
+        return { node: { alias: { A: "Alice", B: "B\u202eob" }[pubkey] || "" } };
+      },
+      ...extra,
     },
+  };
+}
+
+// n forwards over the last ~minutes, `perSecond` of them in each second.
+function burst(n, perSecond) {
+  const base = NOW - 20 * 3600 * 1000;
+  return Array.from({ length: n }, (_, i) => ({
+    timestampNs: String(BigInt(base + Math.floor(i / perSecond) * 1000) * 1000000n + BigInt(i % perSecond) * 1000n + 1n),
+    chanIdIn: "100",
+    chanIdOut: i % 3 ? "200" : "100",
+    amtInMsat: "100001",
+    amtOutMsat: "100000",
+    feeMsat: "1",
+  }));
+}
+
+test("pages count every forward once, and lnd's work stays linear", async () => {
+  for (const perSecond of [1, 7, 3000, 12000]) {
+    const events = burst(23456, perSecond);
+    const { lnd, calls } = logStub(events);
+    const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+    const res = await routing.get({ period: "24h", tz: TZ, limit: 0 });
+    assert.equal(res.totals.forwards, 23456, `${perSecond} per second`);
+    assert.equal(res.totals.feeMsat, 23456);
+    // Each read walks its own page plus the forwards of the second it starts
+    // in that were read already: with few per second, barely more than
+    // every forward once (fixed-start paging walked ~73,000 here).
+    const bound = 23456 + calls.reads.length * Math.min(perSecond, 12000) * (perSecond > 5000 ? calls.reads.length : 1);
+    assert.ok(calls.walked <= bound, `${perSecond}/s walked ${calls.walked}, bound ${bound}`);
+    if (perSecond === 1) {
+      assert.ok(calls.walked < 24000, `walked ${calls.walked}`);
+    }
+  }
+});
+
+test("the view names peers and pages its forwards by cursor", async () => {
+  const events = burst(30, 1);
+  const { lnd, calls } = logStub(events);
+  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+  const first = await routing.get({ period: "30d", tz: TZ, limit: 2 });
+  assert.equal(first.totals.forwards, 30);
+  assert.equal(first.more, true);
+  assert.equal(first.forwards[0].in.alias, "Alice");
+  // A peer's bidirectional override is taken out of its alias.
+  assert.ok(first.topPeers.some((p) => p.alias === "Bob"));
+  const reads = calls.reads.length;
+  const second = await routing.get({ period: "30d", tz: TZ, before: first.forwards[1].ns, limit: 2 });
+  assert.equal(calls.reads.length, reads, "the next page reads nothing new");
+  assert.ok(BigInt(second.forwards[0].ns) < BigInt(first.forwards[1].ns));
+});
+
+test("one read per period whatever the zone, one at a time, kept a minute", async () => {
+  let active = 0;
+  let most = 0;
+  const events = burst(10, 1);
+  const { lnd, calls } = logStub(events);
+  const inner = lnd.getForwardingEvents;
+  lnd.getForwardingEvents = async (...args) => {
+    active += 1;
+    most = Math.max(most, active);
+    await new Promise((r) => setTimeout(r, 5));
+    try {
+      return await inner(...args);
+    } finally {
+      active -= 1;
+    }
+  };
+  let clock = NOW;
+  const routing = createRouting({ lnd: () => lnd, now: () => clock });
+  const zones = ["UTC", "Europe/Berlin", "Asia/Tokyo", "America/Chicago", "Australia/Lord_Howe"];
+  const answers = await Promise.all([
+    ...zones.map((tz) => routing.get({ period: "1y", tz, limit: 0 })),
+    ...zones.map((tz) => routing.get({ period: "7d", tz, limit: 0 })),
+  ]);
+  assert.equal(calls.reads.length, 2, "one read for each period");
+  assert.equal(most, 1, "never two at once");
+  assert.ok(answers.every((a) => a.totals.forwards === 10));
+  // Each zone gets its own columns from the same read.
+  assert.notDeepEqual(answers[0].buckets.map((b) => b.start), answers[2].buckets.map((b) => b.start));
+  clock += 59000;
+  await routing.get({ period: "1y", tz: "Asia/Tokyo" });
+  assert.equal(calls.reads.length, 2);
+  clock += 2000;
+  await routing.get({ period: "1y", tz: "Asia/Tokyo" });
+  assert.equal(calls.reads.length, 3);
+});
+
+test("a log that answers the same page again is not read forever", async () => {
+  const page = burst(5000, 5000);
+  const lnd = {
+    getForwardingEvents: async (start, end, offset, max) => ({ forwarding_events: page.slice(0, max), last_offset_index: "5000" }),
     getOpenChannels: async () => [],
     getClosedChannels: async () => [],
     getNodeInfo: async () => ({ node: { alias: "" } }),
   };
+  let n = 0;
+  const inner = lnd.getForwardingEvents;
+  lnd.getForwardingEvents = async (...a) => {
+    n += 1;
+    // Repeats the same page with the same offset from the second call on.
+    return inner(...a);
+  };
   const routing = createRouting({ lnd: () => lnd, now: () => NOW });
-  const res = await routing.get({ period: "24h", tz: TZ, limit: 0 });
-  assert.deepEqual(reads, [0, 10000, 20000]);
-  assert.equal(res.totals.forwards, 23456);
-  assert.equal(res.totals.feeMsat, 23456);
+  await routing.get({ period: "24h", tz: TZ, limit: 0 });
+  assert.ok(n <= 3, `stopped after ${n} reads`);
+});
+
+test("an answer read without the channel list is kept only briefly", async () => {
+  const { lnd, calls } = logStub(burst(5, 1));
+  lnd.getClosedChannels = async () => {
+    throw new Error("busy");
+  };
+  let clock = NOW;
+  const routing = createRouting({ lnd: () => lnd, now: () => clock });
+  await routing.get({ period: "7d", tz: TZ });
+  clock += 5000;
+  await routing.get({ period: "7d", tz: TZ });
+  assert.equal(calls.reads.length, 1, "kept for a few seconds");
+  clock += 6000;
+  await routing.get({ period: "7d", tz: TZ });
+  assert.equal(calls.reads.length, 2, "then read again");
 });

@@ -2,6 +2,11 @@
 // (lnd's forwarding log), summed over a period for the Routing view. Pure
 // functions; logic/routing.js reads lnd and caches.
 //
+// The log is read once per period, whatever the viewer's zone, into
+// 15-minute bins of UTC (every zone's offset is a whole number of quarter
+// hours), and each viewer's columns are built from the bins: the read is the
+// costly part, and it doesn't depend on the zone.
+//
 // A period is rolling, as lncli feereport and other tools count it: the last
 // 24 hours, 7, 30 or 365 days up to now. Its columns are whole hours, days or
 // months in the viewer's time zone (an IANA name, so daylight saving changes
@@ -178,22 +183,24 @@ const num = (v) => Number(v) || 0;
 // channel ids as strings, and the amounts in millisatoshis. Nodes before
 // the msat fields gave whole sats only.
 function normalize(e) {
-  let ns = String((e && e.timestampNs) || "");
+  const f = (camel, snake) => (e ? (e[camel] !== undefined ? e[camel] : e[snake]) : undefined);
+  let ns = String(f("timestampNs", "timestamp_ns") || "");
   if (!/^[1-9][0-9]{6,}$/.test(ns)) {
-    ns = `${Math.max(0, Math.floor(num(e && e.timestamp)))}000000000`;
+    ns = `${Math.max(0, Math.floor(num(f("timestamp", "timestamp"))))}000000000`;
   }
   const ms = Number(ns.slice(0, -6));
-  const amtIn = e && String(e.amtInMsat || "0") !== "0" ? num(e.amtInMsat) : num(e && e.amtIn) * 1000;
-  const amtOut = e && String(e.amtOutMsat || "0") !== "0" ? num(e.amtOutMsat) : num(e && e.amtOut) * 1000;
-  const fee = e && String(e.feeMsat || "0") !== "0" ? num(e.feeMsat) : num(e && e.fee) * 1000;
+  const msat = (camelMsat, snakeMsat, camelSat, snakeSat) => {
+    const v = f(camelMsat, snakeMsat);
+    return String(v || "0") !== "0" ? num(v) : num(f(camelSat, snakeSat)) * 1000;
+  };
   return {
     time: ms,
     ns,
-    chanIn: String((e && e.chanIdIn) || ""),
-    chanOut: String((e && e.chanIdOut) || ""),
-    amtInMsat: amtIn,
-    amtOutMsat: amtOut,
-    feeMsat: fee,
+    chanIn: String(f("chanIdIn", "chan_id_in") || ""),
+    chanOut: String(f("chanIdOut", "chan_id_out") || ""),
+    amtInMsat: msat("amtInMsat", "amt_in_msat", "amtIn", "amt_in"),
+    amtOutMsat: msat("amtOutMsat", "amt_out_msat", "amtOut", "amt_out"),
+    feeMsat: msat("feeMsat", "fee_msat", "fee", "fee"),
   };
 }
 
@@ -224,22 +231,34 @@ function peerMap(openChannels, closedChannels) {
 }
 
 // A short channel id as people read it: block x transaction x output.
+// Remembered: a node has few channels and many forwards over each.
+const scidTexts = new Map();
 function scidText(scid) {
-  try {
-    const v = BigInt(String(scid));
-    return `${v >> 40n}x${(v >> 16n) & 0xffffffn}x${v & 0xffffn}`;
-  } catch (error) {
-    return String(scid || "");
+  const k = String(scid || "");
+  let text = scidTexts.get(k);
+  if (text === undefined) {
+    try {
+      const v = BigInt(k);
+      text = `${v >> 40n}x${(v >> 16n) & 0xffffffn}x${v & 0xffffn}`;
+    } catch (error) {
+      text = k;
+    }
+    if (scidTexts.size > 10000) {
+      scidTexts.clear();
+    }
+    scidTexts.set(k, text);
   }
+  return text;
 }
 
-// Sums a period's forwards as they are read, oldest first, page by page:
-// totals, columns and peers count every one; only the newest `keep` are held
-// for the list. `peerOf(scid)` names a channel's peer (its public key) or
-// returns "".
-function createSummary({ period, nowMs, tz, peerOf, keep = 5000, top = 5 }) {
-  const { unit, start, end, rows } = buckets(period, nowMs, tz);
-  const cols = rows.map((r) => ({ ...r, forwards: 0, feeMsat: 0, routedMsat: 0 }));
+const BIN = 15 * 60 * 1000;
+
+// Sums the forwards between start and end as they are read, oldest first,
+// page by page, independent of any time zone: 15-minute bins, totals, peers;
+// only the newest `keep` forwards are held for the list. `peerOf(scid)` names
+// a channel's peer (its public key) or returns "".
+function createLog({ start, end, peerOf, keep = 5000, top = 5 }) {
+  const bins = new Map(); // bin start (ms) -> sums
   const totals = { forwards: 0, feeMsat: 0, routedMsat: 0 };
   const byPeer = new Map();
   let recent = [];
@@ -252,13 +271,12 @@ function createSummary({ period, nowMs, tz, peerOf, keep = 5000, top = 5 }) {
     totals.forwards += 1;
     totals.feeMsat += e.feeMsat;
     totals.routedMsat += e.amtOutMsat;
-    let b = cols.length - 1;
-    while (b > 0 && cols[b].start > e.time) {
-      b -= 1;
-    }
-    cols[b].forwards += 1;
-    cols[b].feeMsat += e.feeMsat;
-    cols[b].routedMsat += e.amtOutMsat;
+    const k = Math.floor(e.time / BIN) * BIN;
+    const bin = bins.get(k) || { start: k, forwards: 0, feeMsat: 0, routedMsat: 0 };
+    bin.forwards += 1;
+    bin.feeMsat += e.feeMsat;
+    bin.routedMsat += e.amtOutMsat;
+    bins.set(k, bin);
 
     const inPeer = peerOf(e.chanIn) || "";
     const outPeer = peerOf(e.chanOut) || "";
@@ -290,19 +308,45 @@ function createSummary({ period, nowMs, tz, peerOf, keep = 5000, top = 5 }) {
     const topPeers = [...byPeer.values()]
       .sort((a, b) => b.feeMsat - a.feeMsat || b.forwards - a.forwards || b.routedMsat - a.routedMsat)
       .slice(0, top);
-    return { period, unit, start, end, totals, buckets: cols, topPeers, forwards };
+    const sorted = [...bins.values()].sort((a, b) => a.start - b.start);
+    return { start, end, totals, bins: sorted, topPeers, forwards };
   }
 
   return { add, result };
 }
 
-// The same, for a list of events at once.
-function summarize(events, options) {
-  const s = createSummary(options);
-  for (const e of events || []) {
-    s.add(e);
+// A period's columns in a time zone, from a log read for that period: each
+// bin goes to the last column that starts at or before it. Column starts
+// fall on quarter hours in every zone, except the first, which starts with
+// the period, so a bin is never split. A column with no length (now exactly
+// on a boundary) is left out.
+function columns(log, period, tz) {
+  const { unit, rows } = buckets(period, log.end, tz);
+  const cols = rows
+    .filter((r, i) => r.end > r.start || i === 0)
+    .map((r) => ({ ...r, forwards: 0, feeMsat: 0, routedMsat: 0 }));
+  let c = 0;
+  for (const bin of log.bins) {
+    while (c + 1 < cols.length && cols[c + 1].start <= bin.start) {
+      c += 1;
+    }
+    cols[c].forwards += bin.forwards;
+    cols[c].feeMsat += bin.feeMsat;
+    cols[c].routedMsat += bin.routedMsat;
   }
-  return s.result();
+  return { unit, buckets: cols };
 }
 
-module.exports = { PERIODS, isPeriod, isZone, canonicalZone, localParts, zonedTime, buckets, normalize, peerMap, scidText, createSummary, summarize };
+// A period's whole summary in one go, for a list of events (tests, and any
+// caller with the events at hand).
+function summarize(events, { period, nowMs, tz, peerOf, keep = 5000, top = 5 }) {
+  const log = createLog({ start: nowMs - PERIODS[period].span, end: nowMs, peerOf, keep, top });
+  for (const e of events || []) {
+    log.add(e);
+  }
+  const r = log.result();
+  const { unit, buckets: cols } = columns(r, period, tz);
+  return { period, unit, start: r.start, end: r.end, totals: r.totals, buckets: cols, topPeers: r.topPeers, forwards: r.forwards };
+}
+
+module.exports = { PERIODS, isPeriod, isZone, canonicalZone, localParts, zonedTime, buckets, normalize, peerMap, scidText, createLog, columns, summarize };
