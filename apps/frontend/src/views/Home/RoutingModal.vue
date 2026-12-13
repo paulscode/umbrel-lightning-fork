@@ -196,7 +196,7 @@
             </div>
           </div>
           <div v-if="more" class="text-center mt-2">
-            <b-button variant="link" size="sm" :disabled="loadingMore" @click="showMore">{{
+            <b-button variant="link" size="sm" :disabled="loadingMore || loading" @click="showMore">{{
               loadingMore ? "Loading…" : "Show more"
             }}</b-button>
             <small v-if="moreError" class="text-danger d-block">{{ moreError }}</small>
@@ -303,6 +303,7 @@ export default {
   },
   methods: {
     open() {
+      this.clock = Date.now();
       this.load(this.period);
       clearInterval(this.ticker);
       this.ticker = setInterval(() => {
@@ -344,6 +345,7 @@ export default {
         }
         this.period = period;
         this.data = res;
+        this.clock = Date.now();
         // The Summary card shows the same 30 days: keep them in step.
         if (period === "30d") {
           this.$store.commit("lightning/setRouting30d", res.totals);
@@ -363,15 +365,17 @@ export default {
     },
     async showMore() {
       const last = this.forwards[this.forwards.length - 1];
-      if (!last) {
+      // Not while another period loads: its answer would replace the list.
+      if (!last || this.loading) {
         return;
       }
+      const period = this.period;
       const seq = this.seq;
       this.loadingMore = true;
       this.moreError = "";
       try {
         const res = await API.getStrict(this.url(this.period, { before: last.ns }));
-        if (seq === this.seq) {
+        if (seq === this.seq && period === this.period) {
           this.forwards = this.forwards.concat(res.forwards);
           this.more = res.more;
         }
@@ -429,7 +433,9 @@ export default {
     // day or month: it says from when.
     bucketName(b, i) {
       const name = bucketLabel(b.label, this.data.unit);
-      return i === 0 ? `${name}, from ${moment(b.start).format("HH:mm")}` : name;
+      // A month's first column says the day too: "Dec 2025, from 13 Dec, 21:30".
+      const from = this.time(b.start).format(this.data.unit === "month" ? "D MMM, HH:mm" : "HH:mm");
+      return i === 0 ? `${name}, from ${from}` : name;
     },
     tick(b, i) {
       return tickLabel(b.label, this.data.unit, i, this.data.buckets.length);
@@ -457,11 +463,17 @@ export default {
     short(pubkey) {
       return shortPubkey(pubkey);
     },
+    // A time in the zone the figures are in: the viewer's, or UTC when the
+    // node doesn't know the viewer's zone (the window says so).
+    time(ms) {
+      return this.data && this.data.zoneUnknown ? moment.utc(ms) : moment(ms);
+    },
     ago(ms) {
       return moment(ms).from(this.clock);
     },
     exact(ms) {
-      return moment(ms).format("MMMM D, YYYY, h:mm:ss a");
+      const t = this.time(ms).format("MMMM D, YYYY, h:mm:ss a");
+      return this.data && this.data.zoneUnknown ? `${t} UTC` : t;
     },
   },
 };

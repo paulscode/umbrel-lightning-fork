@@ -6,8 +6,8 @@
 //
 // The log is read once per period, whatever the viewer's time zone, and
 // each viewer's columns are built from that read. One read runs at a time
-// in the whole process, so many viewers, or a script, can't start many at
-// once. An answer is kept for a minute (ten seconds when the channels
+// per lane (the year, and the rest) in the whole process, so many viewers,
+// or a script, can't start many at once. An answer is kept for a minute (ten seconds when the channels
 // couldn't be listed, so peers get their names back soon), and a read
 // already running or waiting is shared.
 
@@ -20,6 +20,7 @@ const CACHE_MS = 60 * 1000;
 const UNNAMED_MS = 10 * 1000;
 const FRESH_MS = 5 * 1000; // a refresh asked for sooner still gets the kept answer
 const ALIAS_MS = 10 * 60 * 1000;
+const PAGE_MS = 60 * 1000; // a read of one page that takes longer fails
 
 // A peer picks its own alias: shown as text only, without the control and
 // format characters BOLT 1 bars from it (no bidirectional overrides).
@@ -34,7 +35,21 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
   const cache = new Map(); // period -> { at, data }
   const running = new Map(); // period -> promise
   const aliases = new Map(); // pubkey -> { at, alias }
-  let queue = Promise.resolve(); // one read at a time
+  // One read at a time per lane: the year in its own, so the Summary card's
+  // 30 days and the shorter periods don't wait behind a long read of a year.
+  const lanes = { long: Promise.resolve(), short: Promise.resolve() };
+
+  // A page that lnd doesn't answer within PAGE_MS fails the read, rather than
+  // holding its lane for good.
+  const withDeadline = (p) => {
+    let timer;
+    return Promise.race([
+      p,
+      new Promise((resolve, reject) => {
+        timer = setTimeout(() => reject(new Error("The node took too long to read its forwarding log.")), PAGE_MS);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
 
   const yieldTurn = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -71,7 +86,7 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     let skip = 0;
     let lastNs = -1n; // the newest forward read so far
     for (let pages = 0; pages < MAX_PAGES; pages++) {
-      const res = await lnd().getForwardingEvents(fromSec, endSec, skip, PAGE, { raw: true });
+      const res = await withDeadline(lnd().getForwardingEvents(fromSec, endSec, skip, PAGE, { raw: true }));
       const page = (res && (res.forwarding_events || res.forwardingEvents)) || [];
       // A page that ends no later than the last one read is the log
       // answering what it already gave: stop rather than count it again.
@@ -112,7 +127,8 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     if (running.has(periodName)) {
       return running.get(periodName);
     }
-    const p = (queue = queue.catch(() => {}).then(() => read(periodName)))
+    const lane = periodName === "1y" ? "long" : "short";
+    const p = (lanes[lane] = lanes[lane].catch(() => {}).then(() => read(periodName)))
       .then((data) => {
         cache.set(periodName, { at: now(), data });
         return data;

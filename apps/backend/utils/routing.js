@@ -35,7 +35,10 @@ function canonicalZone(tz) {
     return "";
   }
   try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone || "";
+    const name = new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone || "";
+    // Named zones only: newer Node also takes offsets like "+05:37", which
+    // would put columns off the quarter hours the log's bins fall on.
+    return /^[A-Za-z]/.test(name) ? name : "";
   } catch (error) {
     return "";
   }

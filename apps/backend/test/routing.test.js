@@ -237,7 +237,7 @@ test("a 24-hour period starting inside a repeated hour starts where it should", 
 // num_max_events. It counts the records lnd would walk.
 function logStub(events, extra = {}) {
   const calls = { reads: [], walked: 0, nodeInfo: 0 };
-  const sec = (e) => Number(BigInt(e.timestampNs) / 1000000000n);
+  const sec = (e) => Number(BigInt(e.timestampNs || e.timestamp_ns) / 1000000000n);
   return {
     calls,
     lnd: {
@@ -260,21 +260,27 @@ function logStub(events, extra = {}) {
 }
 
 // n forwards over the last ~minutes, `perSecond` of them in each second.
-function burst(n, perSecond) {
+// With snake: in lnd's own field names, as the raw read gets them.
+function burst(n, perSecond, snake = false) {
   const base = NOW - 20 * 3600 * 1000;
-  return Array.from({ length: n }, (_, i) => ({
-    timestampNs: String(BigInt(base + Math.floor(i / perSecond) * 1000) * 1000000n + BigInt(i % perSecond) * 1000n + 1n),
-    chanIdIn: "100",
-    chanIdOut: i % 3 ? "200" : "100",
-    amtInMsat: "100001",
-    amtOutMsat: "100000",
-    feeMsat: "1",
-  }));
+  return Array.from({ length: n }, (_, i) => {
+    const e = {
+      timestampNs: String(BigInt(base + Math.floor(i / perSecond) * 1000) * 1000000n + BigInt(i % perSecond) * 1000n + 1n),
+      chanIdIn: "100",
+      chanIdOut: i % 3 ? "200" : "100",
+      amtInMsat: "100001",
+      amtOutMsat: "100000",
+      feeMsat: "1",
+    };
+    return snake
+      ? { timestamp_ns: e.timestampNs, chan_id_in: e.chanIdIn, chan_id_out: e.chanIdOut, amt_in_msat: e.amtInMsat, amt_out_msat: e.amtOutMsat, fee_msat: e.feeMsat, timestamp: "0", amt_in: "100", amt_out: "100", fee: "0" }
+      : e;
+  });
 }
 
 test("pages count every forward once, and lnd's work stays linear", async () => {
-  for (const perSecond of [1, 7, 3000, 12000]) {
-    const events = burst(23456, perSecond);
+  for (const [perSecond, snake] of [[1, true], [7, false], [3000, true], [12000, true]]) {
+    const events = burst(23456, perSecond, snake);
     const { lnd, calls } = logStub(events);
     const routing = createRouting({ lnd: () => lnd, now: () => NOW });
     const res = await routing.get({ period: "24h", tz: TZ, limit: 0 });
@@ -283,7 +289,9 @@ test("pages count every forward once, and lnd's work stays linear", async () => 
     // Each read walks its own page plus the forwards of the second it starts
     // in that were read already: with few per second, barely more than
     // every forward once (fixed-start paging walked ~73,000 here).
-    const bound = 23456 + calls.reads.length * Math.min(perSecond, 12000) * (perSecond > 5000 ? calls.reads.length : 1);
+    // Over a page in one second, each read re-walks that second so far: at
+    // most a page per read beyond its own (bounded by the second's size).
+    const bound = 23456 + calls.reads.length * Math.min(perSecond, 12000);
     assert.ok(calls.walked <= bound, `${perSecond}/s walked ${calls.walked}, bound ${bound}`);
     if (perSecond === 1) {
       assert.ok(calls.walked < 24000, `walked ${calls.walked}`);
@@ -331,7 +339,8 @@ test("one read per period whatever the zone, one at a time, kept a minute", asyn
     ...zones.map((tz) => routing.get({ period: "7d", tz, limit: 0 })),
   ]);
   assert.equal(calls.reads.length, 2, "one read for each period");
-  assert.equal(most, 1, "never two at once");
+  // The year has its own lane: at most one read in each at once.
+  assert.ok(most <= 2, `${most} at once`);
   assert.ok(answers.every((a) => a.totals.forwards === 10));
   // Each zone gets its own columns from the same read.
   assert.notDeepEqual(answers[0].buckets.map((b) => b.start), answers[2].buckets.map((b) => b.start));
@@ -377,4 +386,31 @@ test("an answer read without the channel list is kept only briefly", async () =>
   clock += 6000;
   await routing.get({ period: "7d", tz: TZ });
   assert.equal(calls.reads.length, 2, "then read again");
+});
+
+test("offset time zones are refused: columns must fall on quarter hours", () => {
+  const { canonicalZone } = require("utils/routing.js");
+  assert.equal(canonicalZone("+05:37"), "");
+  // ICU may name it by its older spelling (Asia/Katmandu): a name, anyway.
+  assert.ok(/^Asia\/Kath?mandu$/.test(canonicalZone("Asia/Kathmandu")));
+});
+
+test("the read stays within its lane: a year doesn't hold up the 30 days", async () => {
+  const { lnd } = logStub(burst(10, 1));
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const inner = lnd.getForwardingEvents;
+  lnd.getForwardingEvents = async (start, ...rest) => {
+    // The year's read (the earliest start) waits on the gate.
+    if (start < Math.floor((NOW - 100 * DAY) / 1000)) {
+      await gate;
+    }
+    return inner(start, ...rest);
+  };
+  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+  const year = routing.get({ period: "1y", tz: TZ, limit: 0 });
+  const month = await routing.get({ period: "30d", tz: TZ, limit: 0 });
+  assert.equal(month.totals.forwards, 10);
+  release();
+  assert.equal((await year).totals.forwards, 10);
 });
