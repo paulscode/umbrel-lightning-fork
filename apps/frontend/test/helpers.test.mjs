@@ -287,12 +287,15 @@ const routing = await load("routing");
 
 test("routing fees read as precisely as they need to", () => {
   const { feeSats, feeUnit } = routing;
-  assert.equal(feeSats(626000), "626");
-  assert.equal(feeSats(2447247), "2,447");
-  assert.equal(feeSats(1001), "1.001");
-  assert.equal(feeSats(1), "0.001");
-  assert.equal(feeSats(0), "0");
-  assert.equal(feeSats(12500), "12.5");
+  assert.equal(feeSats(626000, "en-US"), "626");
+  assert.equal(feeSats(2447247, "en-US"), "2,447");
+  assert.equal(feeSats(1001, "en-US"), "1.001");
+  assert.equal(feeSats(1, "en-US"), "0.001");
+  assert.equal(feeSats(0, "en-US"), "0");
+  assert.equal(feeSats(12500, "en-US"), "12.5");
+  // In the reader's own format, as the rest of the dashboard.
+  assert.equal(feeSats(535877, "de-DE"), "535,877");
+  assert.equal(feeSats(2447247, "de-DE"), "2.447");
   assert.equal(feeUnit(1000), "Sat");
   assert.equal(feeUnit(1001), "Sats");
 });
@@ -308,6 +311,9 @@ test("the chart's scale and labels", () => {
   const sat = { y: 2026, m: 11, d: 12, h: 7, wd: 6 };
   assert.equal(bucketLabel(sat, "hour"), "Sat 12 Dec, 07:00 to 08:00");
   assert.equal(bucketLabel({ ...sat, h: 23 }, "hour"), "Sat 12 Dec, 23:00 to 00:00");
+  // Across a change: the real end, and the repeated hour named.
+  assert.equal(bucketLabel({ ...sat, h: 1, min: 0, toH: 3, toMin: 0 }, "hour"), "Sat 12 Dec, 01:00 to 03:00");
+  assert.equal(bucketLabel({ ...sat, h: 1, toH: 2, again: true }, "hour"), "Sat 12 Dec, 01:00 to 02:00 (again, as the clocks went back)");
   assert.equal(bucketLabel(sat, "day"), "Sat 12 Dec");
   assert.equal(bucketLabel(sat, "month"), "Dec 2026");
   assert.equal(tickLabel({ ...sat, h: 12 }, "hour", 0, 25), "12:00");
@@ -324,6 +330,6 @@ test("the chart's scale and labels", () => {
   assert.equal(feeDecimals(12345), 3);
   assert.equal(feeDecimals(12500), 1);
   assert.equal(feeDecimals(626000), 0);
-  assert.equal(feePpm(626000, 250000000), "2,504 ppm");
+  assert.equal(feePpm(626000, 250000000, "en-US"), "2,504 ppm");
   assert.equal(feePpm(1, 0), "");
 });

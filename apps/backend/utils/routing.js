@@ -104,7 +104,10 @@ function zonedTime(y, m, d, h, tz) {
 function unitStart(ms, unit, tz) {
   const p = localParts(ms, tz);
   if (unit === "hour") {
-    return zonedTime(p.y, p.m, p.d, p.h, tz);
+    // Back to the hour on the clock, by arithmetic: offsets are whole
+    // minutes, so this is exact, and in a repeated hour it stays in the
+    // copy the instant is in.
+    return ms - p.min * 60 * 1000 - (ms % (60 * 1000));
   }
   if (unit === "day") {
     return zonedTime(p.y, p.m, p.d, 0, tz);
@@ -144,10 +147,25 @@ function buckets(period, nowMs, tz) {
   while (s <= nowMs && rows.length < 400) {
     const n = Math.max(nextStart(s, unit, tz), s + HOUR);
     const p = localParts(s, tz);
+    const q = localParts(n, tz);
+    const prev = rows[rows.length - 1];
     rows.push({
       start: Math.max(s, start),
       end: Math.min(n, nowMs),
-      label: { y: p.y, m: p.m, d: p.d, h: p.h, wd: p.wd },
+      // The column's local start, and for hours its local end: across a
+      // change an hour ends at 03:00, or 02:30, not at h+1. `again` marks
+      // the second copy of an hour the clocks went back over.
+      label: {
+        y: p.y,
+        m: p.m,
+        d: p.d,
+        h: p.h,
+        min: p.min,
+        wd: p.wd,
+        toH: q.h,
+        toMin: q.min,
+        again: Boolean(prev && unit === "hour" && prev.label.d === p.d && prev.label.h === p.h),
+      },
     });
     s = n;
   }

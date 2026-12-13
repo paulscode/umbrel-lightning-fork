@@ -1,5 +1,5 @@
 <template>
-  <b-modal id="routing-modal" size="lg" centered hide-footer @show="open">
+  <b-modal id="routing-modal" size="lg" centered hide-footer @show="open" @hidden="closed">
     <template v-slot:modal-header="{ close }">
       <div class="px-2 px-sm-3 pt-2 d-flex justify-content-between w-100">
         <h3 class="m-0">Routing</h3>
@@ -31,7 +31,6 @@
             type="button"
             :class="{ active: shownPeriod === p.value }"
             :aria-pressed="shownPeriod === p.value ? 'true' : 'false'"
-            :aria-disabled="loading ? 'true' : 'false'"
             @click="choose(p.value)"
           >
             {{ p.label }}
@@ -100,14 +99,13 @@
             <div class="routing-grid">
               <small class="routing-grid-label">{{ topLabel }}</small>
             </div>
-            <div class="routing-columns" role="listbox" :aria-label="chartTitle" @keydown="onKey">
+            <div class="routing-columns" role="list" :aria-label="chartTitle" @keydown="onKey">
               <div
                 v-for="(b, i) in data.buckets"
                 :key="b.start"
                 :ref="`slot${i}`"
                 class="routing-slot"
-                role="option"
-                :aria-selected="hover === i ? 'true' : 'false'"
+                role="listitem"
                 :tabindex="i === focusIndex ? 0 : -1"
                 :aria-label="slotLabel(b, i)"
                 @mouseenter="hover = i"
@@ -142,12 +140,20 @@
           </div>
 
           <!-- Top peers -->
-          <small class="font-weight-bold d-block mb-1">Top peers by fees</small>
-          <small class="text-muted d-block mb-2"
-            >Your node earns a fee on the channel a payment leaves by, so this
-            ranks peers by the fees on payments your node passed on to
-            them.</small
-          >
+          <template v-if="byFee">
+            <small class="font-weight-bold d-block mb-1">Top peers by fees</small>
+            <small class="text-muted d-block mb-2"
+              >Your node earns a fee on the channel a payment leaves by, so this
+              ranks peers by the fees on payments your node passed on to
+              them.</small
+            >
+          </template>
+          <template v-else>
+            <small class="font-weight-bold d-block mb-1">Top peers by forwards</small>
+            <small class="text-muted d-block mb-2"
+              >The peers your node passed the most payments on to.</small
+            >
+          </template>
           <div class="mb-3">
             <div v-for="p in data.topPeers" :key="p.pubkey || p.scid" class="routing-peer">
               <div class="routing-peer-name text-truncate" :title="p.pubkey || ''">
@@ -257,6 +263,9 @@ export default {
       seq: 0,
       hover: -1,
       focusIndex: 0,
+      // A clock for "3 minutes ago", ticking while the window is open.
+      clock: Date.now(),
+      ticker: null,
     };
   },
   computed: {
@@ -288,9 +297,19 @@ export default {
   methods: {
     open() {
       this.load(this.period);
+      clearInterval(this.ticker);
+      this.ticker = setInterval(() => {
+        this.clock = Date.now();
+      }, 30 * 1000);
     },
+    closed() {
+      clearInterval(this.ticker);
+      this.ticker = null;
+    },
+    // The newest choice wins: a click while another period loads asks for
+    // this one, and the older answer is dropped when it comes.
     choose(period) {
-      if (!this.loading && period !== this.period) {
+      if (period !== this.shownPeriod) {
         this.load(period);
       }
     },
@@ -318,6 +337,11 @@ export default {
         }
         this.period = period;
         this.data = res;
+        // The Summary card shows the same 30 days: keep them in step.
+        if (period === "30d") {
+          this.$store.commit("lightning/setRouting30d", res.totals);
+          this.$store.commit("lightning/setRouting30dAt", Date.now());
+        }
         this.forwards = res.forwards;
         this.more = res.more;
         this.focusIndex = Math.max(0, res.buckets.length - 1);
@@ -363,7 +387,7 @@ export default {
       (Array.isArray(el) ? el[0] : el).focus();
     },
     fee(msat) {
-      return `${feeSats(msat)} ${feeUnit(msat)}`;
+      return `${feeSats(msat)} ${feeUnit(msat)}`; // the browser's locale
     },
     feeDecimals(msat) {
       return feeDecimals(msat);
@@ -398,7 +422,7 @@ export default {
     // day or month: it says from when.
     bucketName(b, i) {
       const name = bucketLabel(b.label, this.data.unit);
-      return i === 0 && this.data.unit !== "hour" ? `${name}, from ${moment(b.start).format("HH:mm")}` : name;
+      return i === 0 ? `${name}, from ${moment(b.start).format("HH:mm")}` : name;
     },
     tick(b, i) {
       return tickLabel(b.label, this.data.unit, i, this.data.buckets.length);
@@ -410,8 +434,9 @@ export default {
       return `${this.bucketName(b, i)}: ${what}`;
     },
     meter(p) {
-      const max = Math.max(...this.data.topPeers.map((x) => x.feeMsat)) || 1;
-      return `${Math.max(2, (p.feeMsat / max) * 100)}%`;
+      const v = (x) => (this.byFee ? x.feeMsat : x.forwards);
+      const max = Math.max(...this.data.topPeers.map(v)) || 1;
+      return `${Math.max(2, (v(p) / max) * 100)}%`;
     },
     clean(alias) {
       return cleanAlias(alias);
@@ -426,7 +451,7 @@ export default {
       return shortPubkey(pubkey);
     },
     ago(ms) {
-      return moment(ms).fromNow();
+      return moment(ms).from(this.clock);
     },
     exact(ms) {
       return moment(ms).format("MMMM D, YYYY, h:mm:ss a");
@@ -596,16 +621,13 @@ export default {
   padding: 3px 12px;
   font-size: 0.8rem;
   font-weight: 600;
-  color: #9c9c9c;
+  color: #6b7280;
   transition: background 0.2s, box-shadow 0.2s;
 }
 #routing-modal .routing-periods button.active {
   background: #ffffff;
   color: #4b5563;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
-}
-#routing-modal .routing-periods button[aria-disabled="true"] {
-  cursor: progress;
 }
 #routing-modal .routing-periods button:focus-visible {
   outline: 2px solid var(--routing-green);

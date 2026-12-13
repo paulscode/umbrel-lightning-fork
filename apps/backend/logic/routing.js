@@ -73,6 +73,8 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
         cache.delete(k);
       }
     }
+    // Deleted first, so the newest answer is the last to be dropped.
+    cache.delete(key);
     cache.set(key, { at: t, data });
     while (cache.size > CACHED) {
       cache.delete(cache.keys().next().value);

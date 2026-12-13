@@ -325,6 +325,9 @@ const actions = {
       if (state.routing30d.forwards === -1) {
         commit("setRouting30d", null);
       }
+      // Asked again in about half a minute, not five (a locked wallet at
+      // page load, for one).
+      commit("setRouting30dAt", now - 4.5 * 60 * 1000);
     }
   },
 

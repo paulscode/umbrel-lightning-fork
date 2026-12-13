@@ -4,12 +4,14 @@
 // A fee in sats from millisatoshis, as precise as it needs to be: routing
 // fees are often a fraction of a sat, so up to three decimals below 1,000
 // sats ("0.626", "12.5"), whole sats above ("1,204").
-export function feeSats(msat) {
+// Numbers follow the browser's locale, as the rest of the dashboard writes
+// them; tests pass one.
+export function feeSats(msat, locale) {
   const sats = (Number(msat) || 0) / 1000;
   if (sats >= 1000) {
-    return Math.round(sats).toLocaleString("en-US");
+    return Math.round(sats).toLocaleString(locale);
   }
-  return Number(sats.toFixed(3)).toLocaleString("en-US", { maximumFractionDigits: 3 });
+  return Number(sats.toFixed(3)).toLocaleString(locale, { maximumFractionDigits: 3 });
 }
 
 // "Sat" or "Sats" after a fee, as the dashboard writes the unit.
@@ -20,19 +22,19 @@ export function feeUnit(msat) {
 // How many decimals feeSats shows for a fee: the one rule for every place a
 // fee appears, so the same fee never reads two ways.
 export function feeDecimals(msat) {
-  const text = feeSats(msat);
+  const text = feeSats(msat, "en-US");
   const dot = text.indexOf(".");
   return dot === -1 ? 0 : text.length - dot - 1;
 }
 
 // The effective fee rate of a forward, in parts per million of the amount
 // sent on: "2,504 ppm". Empty when nothing was sent on.
-export function feePpm(feeMsat, amtOutMsat) {
+export function feePpm(feeMsat, amtOutMsat, locale) {
   const out = Number(amtOutMsat) || 0;
   if (out <= 0) {
     return "";
   }
-  return `${Math.round(((Number(feeMsat) || 0) / out) * 1e6).toLocaleString("en-US")} ppm`;
+  return `${Math.round(((Number(feeMsat) || 0) / out) * 1e6).toLocaleString(locale)} ppm`;
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -46,7 +48,11 @@ export function bucketLabel(label, unit) {
   const l = label || {};
   const day = `${DAYS[l.wd]} ${l.d} ${MONTHS[l.m]}`;
   if (unit === "hour") {
-    return `${day}, ${two(l.h)}:00 to ${two((l.h + 1) % 24)}:00`;
+    // The hour's real end, from the server: across a change, 01:00 to 03:00.
+    const toH = l.toH === undefined ? (l.h + 1) % 24 : l.toH;
+    const toMin = l.toMin || 0;
+    const again = l.again ? " (again, as the clocks went back)" : "";
+    return `${day}, ${two(l.h)}:${two(l.min || 0)} to ${two(toH)}:${two(toMin)}${again}`;
   }
   if (unit === "day") {
     return day;

@@ -49,9 +49,11 @@ test("daylight saving changes keep every date and month where it is", () => {
   // Chicago falls back on 1 November: 1 o'clock happens twice.
   const fall = buckets("24h", Date.UTC(2026, 10, 1, 12), TZ);
   assert.deepEqual(fall.rows.map((r) => r.label.h).filter((h) => h === 1), [1, 1]);
-  for (let i = 1; i < fall.rows.length; i++) {
-    assert.equal(fall.rows[i].start - fall.rows[i - 1].start, i === 1 ? fall.rows[1].start - fall.rows[0].start : HOUR);
+  // Every column after the first is an hour, and the second 1 o'clock says so.
+  for (let i = 2; i < fall.rows.length; i++) {
+    assert.equal(fall.rows[i].start - fall.rows[i - 1].start, HOUR);
   }
+  assert.deepEqual(fall.rows.filter((r) => r.label.h === 1).map((r) => r.label.again), [false, true]);
 });
 
 test("periods and time zones are checked by name", () => {
@@ -265,4 +267,57 @@ test("an answer read without the channel list is not kept", async () => {
   fail = false;
   await routing.get({ period: "7d", tz: TZ });
   assert.equal(calls.reads.length, 2, "asked again, it read again");
+});
+
+test("a 24-hour period starting inside a repeated hour starts where it should", () => {
+  const cases = [
+    // New York falls back at 06:00 UTC on 1 November: 05:30 UTC is in the
+    // first 01:00, 06:30 UTC in the second.
+    ["America/New_York", Date.UTC(2026, 10, 2, 5, 30)],
+    ["America/New_York", Date.UTC(2026, 10, 2, 6, 30)],
+    // Berlin falls back at 01:00 UTC on 25 October: 00:30 and 01:30 UTC.
+    ["Europe/Berlin", Date.UTC(2026, 9, 26, 0, 30)],
+    ["Europe/Berlin", Date.UTC(2026, 9, 26, 1, 30)],
+  ];
+  for (const [zone, now] of cases) {
+    const b = buckets("24h", now, zone);
+    assert.equal(b.rows[0].start, now - DAY, `${zone} ${new Date(now).toISOString()}`);
+    for (const r of b.rows) {
+      assert.ok(r.end > r.start, `${zone}: a column ends after it starts`);
+    }
+    assert.equal(new Set(b.rows.map((r) => r.start)).size, b.rows.length, `${zone}: no two columns start together`);
+    // A forward in the first half hour lands in the first column.
+    const s = summarize([{ timestampNs: `${(now - DAY + 60000) * 1e6}`, chanIdIn: "1", chanIdOut: "2", amtOutMsat: "1000", amtInMsat: "1001", feeMsat: "1" }], {
+      period: "24h", nowMs: now, tz: zone, peerOf: () => "",
+    });
+    assert.equal(s.buckets[0].forwards, 1, zone);
+  }
+  // Spring forward: the hour before the jump ends at 03:00.
+  const spring = buckets("24h", Date.UTC(2026, 2, 8, 20), "America/Chicago");
+  const two = spring.rows.find((r) => r.label.h === 1);
+  assert.equal(two.label.toH, 3);
+});
+
+test("pages read against a log that honours the offset count every forward once", async () => {
+  const log = Array.from({ length: 23456 }, (_, i) => ev(600 - i * 0.02, i % 2 ? "200" : "100", 1));
+  const reads = [];
+  const lnd = {
+    getForwardingEvents: async (start, end, offset, max) => {
+      reads.push(offset);
+      const inRange = log.filter((e) => {
+        const t = Number(BigInt(e.timestampNs) / 1000000000n);
+        return t >= start && t <= end;
+      });
+      const page = inRange.slice(offset, offset + max);
+      return { forwardingEvents: page, lastOffsetIndex: String(offset + page.length) };
+    },
+    getOpenChannels: async () => [],
+    getClosedChannels: async () => [],
+    getNodeInfo: async () => ({ node: { alias: "" } }),
+  };
+  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+  const res = await routing.get({ period: "24h", tz: TZ, limit: 0 });
+  assert.deepEqual(reads, [0, 10000, 20000]);
+  assert.equal(res.totals.forwards, 23456);
+  assert.equal(res.totals.feeMsat, 23456);
 });
