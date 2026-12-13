@@ -19,6 +19,9 @@ const KEEP = 5000; // newest forwards held for the list
 const CACHE_MS = 60 * 1000;
 const UNNAMED_MS = 10 * 1000;
 const FRESH_MS = 5 * 1000; // a refresh asked for sooner still gets the kept answer
+// The Summary card asks for totals only (limit 0) every five minutes: a kept
+// answer up to this old serves it, so a busy node's log isn't reread each time.
+const TOTALS_MS = 6 * 60 * 1000;
 const ALIAS_MS = 10 * 60 * 1000;
 const PAGE_MS = 60 * 1000; // a read of one page that takes longer fails
 
@@ -40,7 +43,8 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
   const lanes = { long: Promise.resolve(), short: Promise.resolve() };
 
   // A page that lnd doesn't answer within PAGE_MS fails the read, rather than
-  // holding its lane for good.
+  // holding its lane for good. The call carries the same gRPC deadline, which
+  // ends it in lnd too; this timer also covers a connection that never opens.
   const withDeadline = (p) => {
     let timer;
     return Promise.race([
@@ -86,7 +90,7 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     let skip = 0;
     let lastNs = -1n; // the newest forward read so far
     for (let pages = 0; pages < MAX_PAGES; pages++) {
-      const res = await withDeadline(lnd().getForwardingEvents(fromSec, endSec, skip, PAGE, { raw: true }));
+      const res = await withDeadline(lnd().getForwardingEvents(fromSec, endSec, skip, PAGE, { raw: true, deadlineMs: PAGE_MS }));
       const page = (res && (res.forwarding_events || res.forwardingEvents)) || [];
       // A page that ends no later than the last one read is the log
       // answering what it already gave: stop rather than count it again.
@@ -117,10 +121,12 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     return { ...log.result(), named };
   }
 
-  function period(periodName, fresh) {
+  function period(periodName, fresh, totalsOnly) {
     const hit = cache.get(periodName);
     const age = hit ? now() - hit.at : Infinity;
-    const ttl = hit && !hit.data.named ? UNNAMED_MS : CACHE_MS;
+    // Totals need no peer names, so an answer read before the channels were
+    // listed serves them as long as any other.
+    const ttl = totalsOnly ? TOTALS_MS : hit && !hit.data.named ? UNNAMED_MS : CACHE_MS;
     if (hit && age < (fresh ? Math.min(FRESH_MS, ttl) : ttl)) {
       return Promise.resolve(hit.data);
     }
@@ -166,7 +172,7 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     if (!isPeriod(periodName)) {
       throw new Error(`Unknown period: ${periodName}`);
     }
-    const data = await period(periodName, fresh);
+    const data = await period(periodName, fresh, limit === 0);
     const { unit, buckets } = columns(data, periodName, tz);
     // The cursor is the last listed forward's time in nanoseconds, as lnd
     // records it: no two forwards in the log share one.

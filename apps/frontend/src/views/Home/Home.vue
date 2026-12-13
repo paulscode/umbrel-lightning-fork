@@ -223,7 +223,6 @@
               <b-col col cols="6">
                 <stat
                   title="Max Send"
-                  compact
                   :value="maxSend | unit"
                   :suffix="unit | formatUnit"
                   :hasDecimals="unit === 'btc'"
@@ -233,7 +232,6 @@
               <b-col col cols="6">
                 <stat
                   title="Max Receive"
-                  compact
                   :value="maxReceive | unit"
                   :suffix="unit | formatUnit"
                   :hasDecimals="unit === 'btc'"
@@ -241,7 +239,9 @@
                 ></stat>
               </b-col>
               <!-- Routing, the last 30 days: opens the routing history.
-                   Hidden when the node can't say. -->
+                   Hidden when the node can't say. The last row is compact:
+                   the rows above keep a line under the value, which spaces
+                   the rows evenly. -->
               <template v-if="routing30d.forwards !== null">
                 <b-col col cols="6">
                   <div
