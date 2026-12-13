@@ -250,7 +250,8 @@
                     role="button"
                     tabindex="0"
                     title="Payments routed through your node in the last 30 days"
-                    @keyup.enter="$bvModal.show('routing-modal')"
+                    @keydown.enter.prevent="$bvModal.show('routing-modal')"
+                    @keydown.space.prevent="$bvModal.show('routing-modal')"
                   >
                     <stat
                       title="Forwards, 30 days"
@@ -267,7 +268,8 @@
                     role="button"
                     tabindex="0"
                     title="Fees your node earned routing payments in the last 30 days"
-                    @keyup.enter="$bvModal.show('routing-modal')"
+                    @keydown.enter.prevent="$bvModal.show('routing-modal')"
+                    @keydown.space.prevent="$bvModal.show('routing-modal')"
                   >
                     <stat
                       title="Earned, 30 days"

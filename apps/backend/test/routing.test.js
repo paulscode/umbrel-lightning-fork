@@ -230,3 +230,39 @@ test("closed channels still name their peer", async () => {
   assert.equal(res.more, false);
   assert.equal(cleanAlias("  a\u0007b   "), "ab");
 });
+
+test("zones that skip midnight, or change by half an hour, keep one column per day and hour", () => {
+  // Santiago skips 00:00 on 6 September 2026: 7 days to the 9th.
+  const chile = buckets("7d", Date.UTC(2026, 8, 9, 18), "America/Santiago");
+  const ls = labels(chile.rows);
+  assert.equal(new Set(ls).size, ls.length);
+  assert.ok(ls.includes("9/6"));
+  assert.equal(chile.rows.length, 8);
+  // Lord Howe moves half an hour on 4 October 2026: hour columns stay on the hour.
+  const lh = buckets("24h", Date.UTC(2026, 9, 4, 6), "Australia/Lord_Howe");
+  const { localParts } = require("utils/routing.js");
+  for (const r of lh.rows.slice(1)) {
+    assert.equal(localParts(r.start, "Australia/Lord_Howe").min, 0);
+  }
+});
+
+test("time zone names are taken canonically", () => {
+  const { canonicalZone } = require("utils/routing.js");
+  assert.equal(canonicalZone("europe/berlin"), "Europe/Berlin");
+  assert.equal(canonicalZone("Mars/Olympus"), "");
+});
+
+test("an answer read without the channel list is not kept", async () => {
+  const { lnd, calls } = stubLnd({ pages: [[ev(5, "200", 3)], [ev(5, "200", 3)]] });
+  let fail = true;
+  lnd.getClosedChannels = async () => {
+    if (fail) throw new Error("busy");
+    return [];
+  };
+  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+  const a = await routing.get({ period: "7d", tz: TZ });
+  assert.equal(a.forwards[0].out.alias !== undefined, true);
+  fail = false;
+  await routing.get({ period: "7d", tz: TZ });
+  assert.equal(calls.reads.length, 2, "asked again, it read again");
+});

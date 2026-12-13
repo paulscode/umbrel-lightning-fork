@@ -31,13 +31,19 @@
             type="button"
             :class="{ active: shownPeriod === p.value }"
             :aria-pressed="shownPeriod === p.value ? 'true' : 'false'"
-            :disabled="loading"
+            :aria-disabled="loading ? 'true' : 'false'"
             @click="choose(p.value)"
           >
             {{ p.label }}
           </button>
         </div>
-        <b-button variant="link" size="sm" class="p-0 mb-1" :disabled="loading" @click="load(period, true)">{{
+        <b-button
+          variant="link"
+          size="sm"
+          class="p-0 mb-1"
+          :aria-disabled="loading ? 'true' : 'false'"
+          @click="!loading && load(period, true)"
+          >{{
           loading && data ? "Updating…" : "Refresh"
         }}</b-button>
       </div>
@@ -87,9 +93,12 @@
         <template v-else>
           <!-- Earned per bucket -->
           <small class="font-weight-bold d-block mb-1">{{ chartTitle }}</small>
+          <small v-if="!byFee" class="text-muted d-block mb-1"
+            >No fees earned {{ phrase }}: the columns count forwards.</small
+          >
           <div class="routing-chart mb-1">
             <div class="routing-grid">
-              <small class="routing-grid-label">{{ fee(top) }}</small>
+              <small class="routing-grid-label">{{ topLabel }}</small>
             </div>
             <div class="routing-columns" role="listbox" :aria-label="chartTitle" @keydown="onKey">
               <div
@@ -107,7 +116,7 @@
                 @blur="hover = -1"
               >
                 <div
-                  v-if="b.feeMsat > 0"
+                  v-if="value(b) > 0"
                   class="routing-column"
                   :class="{ active: hover === i }"
                   :style="{ height: columnHeight(b) }"
@@ -180,6 +189,7 @@
             <b-button variant="link" size="sm" :disabled="loadingMore" @click="showMore">{{
               loadingMore ? "Loading…" : "Show more"
             }}</b-button>
+            <small v-if="moreError" class="text-danger d-block">{{ moreError }}</small>
           </div>
           <small v-else-if="data.totals.forwards > forwards.length" class="text-muted d-block text-center mt-2"
             >Showing the newest {{ forwards.length.toLocaleString() }} of
@@ -242,6 +252,9 @@ export default {
       loading: false,
       loadingMore: false,
       error: "",
+      moreError: "",
+      // Each load's number: an answer to an older one is dropped.
+      seq: 0,
       hover: -1,
       focusIndex: 0,
     };
@@ -256,11 +269,20 @@ export default {
     phrase() {
       return periodPhrase(this.period);
     },
+    // The columns show fees earned, or, on a node that routed without
+    // earning, the number of forwards.
+    byFee() {
+      return this.data.totals.feeMsat > 0;
+    },
     chartTitle() {
-      return chartTitle(this.data && this.data.unit);
+      const title = chartTitle(this.data && this.data.unit);
+      return this.data && !this.byFee ? title.replace("Earned", "Forwards") : title;
     },
     top() {
-      return niceMax(Math.max(0, ...this.data.buckets.map((b) => b.feeMsat)));
+      return niceMax(Math.max(0, ...this.data.buckets.map((b) => this.value(b))));
+    },
+    topLabel() {
+      return this.byFee ? this.fee(this.top) : `${this.top.toLocaleString()} forwards`;
     },
   },
   methods: {
@@ -268,7 +290,7 @@ export default {
       this.load(this.period);
     },
     choose(period) {
-      if (period !== this.period) {
+      if (!this.loading && period !== this.period) {
         this.load(period);
       }
     },
@@ -283,18 +305,26 @@ export default {
       return `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?${q.join("&")}`;
     },
     async load(period, fresh = false) {
+      const seq = ++this.seq;
       this.loading = true;
       this.asking = period;
       this.error = "";
+      this.moreError = "";
       this.hover = -1;
       try {
         const res = await API.getStrict(this.url(period, { fresh }));
+        if (seq !== this.seq) {
+          return;
+        }
         this.period = period;
         this.data = res;
         this.forwards = res.forwards;
         this.more = res.more;
         this.focusIndex = Math.max(0, res.buckets.length - 1);
       } catch (error) {
+        if (seq !== this.seq) {
+          return;
+        }
         this.error = getErrorMessage(error, "Unable to read the routing history.");
       }
       this.asking = "";
@@ -305,13 +335,17 @@ export default {
       if (!last) {
         return;
       }
+      const seq = this.seq;
       this.loadingMore = true;
+      this.moreError = "";
       try {
         const res = await API.getStrict(this.url(this.period, { before: last.ns }));
-        this.forwards = this.forwards.concat(res.forwards);
-        this.more = res.more;
+        if (seq === this.seq) {
+          this.forwards = this.forwards.concat(res.forwards);
+          this.more = res.more;
+        }
       } catch (error) {
-        this.error = getErrorMessage(error, "Unable to read more forwards.");
+        this.moreError = getErrorMessage(error, "Unable to read more forwards.");
       }
       this.loadingMore = false;
     },
@@ -345,9 +379,12 @@ export default {
     routedSats(msat) {
       return Math.round((Number(msat) || 0) / 1000);
     },
+    value(b) {
+      return this.byFee ? b.feeMsat : b.forwards;
+    },
     columnHeight(b) {
-      // At least 2px, so the smallest earning still shows.
-      return `max(2px, ${(b.feeMsat / this.top) * 100}%)`;
+      // At least 2px, so the smallest still shows.
+      return `max(2px, ${(this.value(b) / this.top) * 100}%)`;
     },
     tipSide(i) {
       const n = this.data.buckets.length;
@@ -367,7 +404,9 @@ export default {
       return tickLabel(b.label, this.data.unit, i, this.data.buckets.length);
     },
     slotLabel(b, i) {
-      const what = b.forwards ? `${this.fee(b.feeMsat)} earned, ${b.forwards} forwards` : "nothing routed";
+      const what = b.forwards
+        ? `${this.fee(b.feeMsat)} earned, ${b.forwards} forward${b.forwards === 1 ? "" : "s"}`
+        : "nothing routed";
       return `${this.bucketName(b, i)}: ${what}`;
     },
     meter(p) {
@@ -564,6 +603,9 @@ export default {
   background: #ffffff;
   color: #4b5563;
   box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+}
+#routing-modal .routing-periods button[aria-disabled="true"] {
+  cursor: progress;
 }
 #routing-modal .routing-periods button:focus-visible {
   outline: 2px solid var(--routing-green);

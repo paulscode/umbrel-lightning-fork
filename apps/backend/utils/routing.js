@@ -22,17 +22,22 @@ function isPeriod(name) {
   return Object.prototype.hasOwnProperty.call(PERIODS, name);
 }
 
-// Whether tz names a time zone this server knows.
-function isZone(tz) {
+// The canonical name of a time zone this server knows ("europe/berlin" and
+// "Europe/Berlin" are one zone), or "" for one it doesn't: one name, one
+// cache entry.
+function canonicalZone(tz) {
   if (typeof tz !== "string" || !tz || tz.length > 64) {
-    return false;
+    return "";
   }
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
+    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone || "";
   } catch (error) {
-    return false;
+    return "";
   }
+}
+
+function isZone(tz) {
+  return canonicalZone(tz) !== "";
 }
 
 const formats = new Map();
@@ -75,8 +80,9 @@ function localParts(ms, tz) {
 }
 
 // The instant a local wall time falls at in tz. Twice round, so it lands on
-// the right side of a daylight saving change; a time a change skips comes
-// out an hour later, as clocks show it.
+// the right side of a daylight saving change. A time a change skips (Chile
+// and Cuba skip midnight) comes out as the first time after it, as clocks
+// show it: the moment the clocks jump.
 function zonedTime(y, m, d, h, tz) {
   const wall = Date.UTC(y, m, d, h);
   let t = wall;
@@ -84,6 +90,11 @@ function zonedTime(y, m, d, h, tz) {
     const p = localParts(t, tz);
     const offset = Date.UTC(p.y, p.m, p.d, p.h, p.min) - t;
     t = wall - offset;
+  }
+  const p = localParts(t, tz);
+  const got = Date.UTC(p.y, p.m, p.d, p.h, p.min);
+  if (got < wall) {
+    t += wall - got;
   }
   return t;
 }
@@ -104,9 +115,13 @@ function unitStart(ms, unit, tz) {
 function nextStart(start, unit, tz) {
   const p = localParts(start, tz);
   if (unit === "hour") {
-    // Local hours line up with absolute ones, also across a change (the
-    // repeated hour is two columns, the skipped one none).
-    return start + HOUR;
+    // Local hours line up with absolute ones across a change of an hour
+    // (the repeated hour is two columns, the skipped one none). A change of
+    // half an hour (Lord Howe) puts the next one off the hour: it runs on
+    // to the next whole hour.
+    const next = start + HOUR;
+    const q = localParts(next, tz);
+    return q.min ? next + (60 - q.min) * 60 * 1000 : next;
   }
   if (unit === "day") {
     return zonedTime(p.y, p.m, p.d + 1, 0, tz);
@@ -272,4 +287,4 @@ function summarize(events, options) {
   return s.result();
 }
 
-module.exports = { PERIODS, isPeriod, isZone, localParts, zonedTime, buckets, normalize, peerMap, scidText, createSummary, summarize };
+module.exports = { PERIODS, isPeriod, isZone, canonicalZone, localParts, zonedTime, buckets, normalize, peerMap, scidText, createSummary, summarize };

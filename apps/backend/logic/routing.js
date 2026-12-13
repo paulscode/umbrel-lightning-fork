@@ -33,9 +33,12 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
 
   async function read(periodName, tz) {
     const nowMs = now();
+    // Without the channels, peers can't be named: the answer is still
+    // given, but not kept, so the next ask tries again.
+    let named = true;
     const [open, closed] = await Promise.all([
-      lnd().getOpenChannels().catch(() => []),
-      lnd().getClosedChannels().catch(() => []),
+      lnd().getOpenChannels().catch(() => { named = false; return []; }),
+      lnd().getClosedChannels().catch(() => { named = false; return []; }),
     ]);
     const peers = peerMap(open, closed);
     const summary = createSummary({
@@ -60,7 +63,7 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
       }
       offset = Number(res.lastOffsetIndex) || offset + page.length;
     }
-    return summary.result();
+    return { ...summary.result(), named };
   }
 
   function remember(key, data) {
@@ -88,7 +91,9 @@ function createRouting({ lnd = () => require("services/lnd.js"), now = () => Dat
     }
     const p = read(periodName, tz)
       .then((data) => {
-        remember(key, data);
+        if (data.named) {
+          remember(key, data);
+        }
         return data;
       })
       .finally(() => running.delete(key));

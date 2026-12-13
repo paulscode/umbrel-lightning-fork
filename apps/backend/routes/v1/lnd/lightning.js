@@ -5,7 +5,7 @@ const lightningLogic = require("logic/lightning.js");
 const validator = require("utils/validator.js");
 const safeHandler = require("utils/safeHandler");
 const { createRouting } = require("logic/routing.js");
-const { isPeriod, isZone } = require("utils/routing.js");
+const { isPeriod, canonicalZone } = require("utils/routing.js");
 const { ValidationError } = require("models/errors.js");
 
 router.post(
@@ -36,13 +36,13 @@ router.get(
   "/routing",
   safeHandler(async (req, res) => {
     const period = String(req.query.period || "30d");
-    const tz = String(req.query.tz || "UTC");
+    const tz = canonicalZone(String(req.query.tz || "UTC"));
     const before = req.query.before === undefined ? undefined : String(req.query.before);
     const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
     if (!isPeriod(period)) {
       throw new ValidationError("Unknown period", 400);
     }
-    if (!isZone(tz)) {
+    if (!tz) {
       throw new ValidationError("Unknown time zone", 400);
     }
     if (before !== undefined && !/^[1-9][0-9]{0,19}$/.test(before)) {

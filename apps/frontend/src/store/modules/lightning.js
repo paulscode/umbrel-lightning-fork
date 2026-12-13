@@ -301,12 +301,12 @@ const actions = {
   },
 
   // The last 30 days' routing totals, in the viewer's time zone, for the
-  // Summary card: asked at most once a minute (the page polls every few
-  // seconds). Unknown (null) when the node can't say, which hides the row
+  // Summary card: asked at most every five minutes (the page polls every few
+  // seconds, and on a busy node each answer reads a month of the log). Unknown (null) when the node can't say, which hides the row
   // rather than leaving it loading.
   async getRouting30d({ commit, state }) {
     const now = Date.now();
-    if (state.routing30dAt && now - state.routing30dAt < 60 * 1000) {
+    if (state.routing30dAt && now - state.routing30dAt < 5 * 60 * 1000) {
       return;
     }
     commit("setRouting30dAt", now);
