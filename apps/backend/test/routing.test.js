@@ -8,40 +8,73 @@ const Module = require("module");
 process.env.NODE_PATH = path.join(__dirname, "..");
 Module._initPaths();
 
-const { buckets, normalize, peerMap, scidText, summarize } = require("utils/routing.js");
+const { buckets, isPeriod, isZone, normalize, peerMap, scidText, summarize } = require("utils/routing.js");
 const { createRouting, cleanAlias } = require("logic/routing.js");
 
-// 2026-12-13 15:30 local in UTC-6 (tz offset 360) = 21:30 UTC.
+const HOUR = 3600 * 1000;
+const DAY = 24 * HOUR;
+// 2026-12-13 15:30 in Chicago (UTC-6) = 21:30 UTC.
 const NOW = Date.UTC(2026, 11, 13, 21, 30);
-const TZ = 360;
-const localMidnight = (y, m, d) => Date.UTC(y, m, d) + TZ * 60 * 1000;
+const TZ = "America/Chicago";
+const labels = (rows) => rows.map((r) => `${r.label.m + 1}/${r.label.d}`);
 
-test("periods are counted in the viewer's local time", () => {
+test("a period is rolling, with whole local columns and the first cut to its start", () => {
   const week = buckets("7d", NOW, TZ);
   assert.equal(week.unit, "day");
-  assert.equal(week.starts.length, 7);
-  // Today, local, and the six days before.
-  assert.equal(week.starts[6], localMidnight(2026, 11, 13));
-  assert.equal(week.starts[0], localMidnight(2026, 11, 7));
+  assert.equal(week.start, NOW - 7 * DAY);
+  // 6 Dec 15:30 to now: a part of the 6th, and the 7th to the 13th.
+  assert.deepEqual(labels(week.rows), ["12/6", "12/7", "12/8", "12/9", "12/10", "12/11", "12/12", "12/13"]);
+  assert.equal(week.rows[0].start, NOW - 7 * DAY);
+  assert.equal(week.rows[1].start, Date.UTC(2026, 11, 7, 6)); // local midnight
+  assert.equal(week.rows[7].end, NOW);
   const day = buckets("24h", NOW, TZ);
-  assert.equal(day.starts.length, 24);
-  assert.equal(day.starts[23], Date.UTC(2026, 11, 13, 21));
+  assert.equal(day.rows.length, 25);
+  assert.equal(day.rows[24].label.h, 15);
   const year = buckets("1y", NOW, TZ);
-  assert.equal(year.starts.length, 12);
-  assert.equal(year.starts[11], localMidnight(2026, 11, 1));
-  assert.equal(year.starts[0], localMidnight(2026, 0, 1));
-  assert.throws(() => buckets("2w", NOW, TZ));
+  assert.equal(year.start, NOW - 365 * DAY);
+  assert.equal(year.rows.length, 13);
+  assert.throws(() => buckets("toString", NOW, TZ));
+});
+
+test("daylight saving changes keep every date and month where it is", () => {
+  // Chicago springs forward on 8 March 2026: 30 days to 20 March.
+  const march = buckets("30d", Date.UTC(2026, 2, 20, 17), TZ);
+  const ls = labels(march.rows);
+  assert.ok(ls.includes("3/8"));
+  assert.equal(new Set(ls).size, ls.length);
+  assert.equal(ls[ls.length - 1], "3/20");
+  // Berlin in July, a year: every month once, March included.
+  const berlin = buckets("1y", Date.UTC(2026, 6, 15, 12), "Europe/Berlin");
+  assert.deepEqual(berlin.rows.map((r) => r.label.m + 1), [7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 6, 7]);
+  // Chicago falls back on 1 November: 1 o'clock happens twice.
+  const fall = buckets("24h", Date.UTC(2026, 10, 1, 12), TZ);
+  assert.deepEqual(fall.rows.map((r) => r.label.h).filter((h) => h === 1), [1, 1]);
+  for (let i = 1; i < fall.rows.length; i++) {
+    assert.equal(fall.rows[i].start - fall.rows[i - 1].start, i === 1 ? fall.rows[1].start - fall.rows[0].start : HOUR);
+  }
+});
+
+test("periods and time zones are checked by name", () => {
+  assert.ok(isPeriod("30d"));
+  assert.ok(!isPeriod("toString"));
+  assert.ok(!isPeriod("__proto__"));
+  assert.ok(isZone("Europe/Berlin"));
+  assert.ok(isZone("UTC"));
+  assert.ok(!isZone("Mars/Olympus"));
+  assert.ok(!isZone(""));
 });
 
 test("an event's amounts in millisatoshis, and when", () => {
   const e = normalize({ timestampNs: "1765661400123456789", chanIdIn: "1", chanIdOut: "2", amtIn: "50", amtOut: "49", amtInMsat: "50001", amtOutMsat: "49000", feeMsat: "1001" });
   assert.equal(e.time, 1765661400123);
+  assert.equal(e.ns, "1765661400123456789");
   assert.equal(e.feeMsat, 1001);
   assert.equal(e.amtInMsat, 50001);
   // A node that gave whole sats only.
-  const old = normalize({ timestamp: "1765661400", amtIn: "50", amtOut: "49", amtInMsat: "0", amtOutMsat: "0", feeMsat: "1000" });
+  const old = normalize({ timestamp: "1765661400", timestampNs: "0", amtIn: "50", amtOut: "49", amtInMsat: "0", amtOutMsat: "0", feeMsat: "0", fee: "1" });
   assert.equal(old.time, 1765661400000);
   assert.equal(old.amtInMsat, 50000);
+  assert.equal(old.feeMsat, 1000);
 });
 
 test("channels map to peers by every scid a forward can name", () => {
@@ -59,7 +92,7 @@ test("channels map to peers by every scid a forward can name", () => {
 });
 
 const ev = (minutesAgo, out, fee, amt = 100000, inn = "100") => ({
-  timestampNs: `${(NOW - minutesAgo * 60000) * 1000000}`,
+  timestampNs: `${Math.round((NOW - minutesAgo * 60000) * 1e6)}`,
   chanIdIn: inn,
   chanIdOut: out,
   amtInMsat: String(amt + fee),
@@ -67,47 +100,48 @@ const ev = (minutesAgo, out, fee, amt = 100000, inn = "100") => ({
   feeMsat: String(fee),
 });
 
-test("a period's totals, buckets, top peers and forwards", () => {
+test("a period's totals, columns, top peers and newest forwards", () => {
   const peers = new Map([["100", "A"], ["200", "B"], ["300", "C"]]);
   const events = [
-    ev(10, "200", 1500), // today
-    ev(30, "300", 500),
-    ev(60 * 24, "200", 2000), // yesterday, same local time
     ev(60 * 24 * 8, "200", 9999), // outside 7 days
+    ev(60 * 24, "200", 2000), // yesterday, same time
     ev(60, "999", 10), // a channel nobody knows any more
+    ev(30, "300", 500),
+    ev(10, "200", 1500),
   ];
-  const s = summarize(events, { period: "7d", nowMs: NOW, tzOffset: TZ, peerOf: (k) => peers.get(k) || "" });
+  const s = summarize(events, { period: "7d", nowMs: NOW, tz: TZ, peerOf: (k) => peers.get(k) || "" });
   assert.deepEqual(s.totals, { forwards: 4, feeMsat: 4010, routedMsat: 400000 });
-  assert.equal(s.buckets[6].forwards, 3);
-  assert.equal(s.buckets[6].feeMsat, 2010);
-  assert.equal(s.buckets[5].feeMsat, 2000);
-  assert.equal(s.buckets.reduce((a, b) => a + b.forwards, 0), 4);
+  const last = s.buckets[s.buckets.length - 1];
+  assert.equal(last.forwards, 3);
+  assert.equal(last.feeMsat, 2010);
+  assert.equal(s.buckets[s.buckets.length - 2].feeMsat, 2000);
   // Fees go to the outgoing channel's peer: B earned most.
   assert.deepEqual(s.topPeers.map((p) => p.pubkey || p.scid), ["B", "C", "0x0x999"]);
   assert.equal(s.topPeers[0].feeMsat, 3500);
   // Newest first; the unknown channel keeps its scid.
-  assert.equal(s.forwards[0].out.pubkey, "B");
-  assert.equal(s.forwards[1].out.pubkey, "C");
-  assert.equal(s.forwards[2].out.scid, "0x0x999");
+  assert.deepEqual(s.forwards.map((f) => f.out.pubkey || f.out.scid), ["B", "C", "0x0x999", "B"]);
   assert.equal(s.forwards[0].in.pubkey, "A");
 });
 
-test("an event exactly at a bucket's start is counted in it", () => {
-  const start = localMidnight(2026, 11, 13);
-  const s = summarize([{ ...ev(0, "200", 7), timestampNs: `${start * 1000000}` }], {
-    period: "7d", nowMs: NOW, tzOffset: TZ, peerOf: () => "B",
-  });
-  assert.equal(s.buckets[6].forwards, 1);
-  assert.equal(s.buckets[5].forwards, 0);
+test("the totals count every forward; the list keeps the newest", () => {
+  const events = Array.from({ length: 50 }, (_, i) => ev(50 - i, "200", 1)); // oldest first
+  const s = summarize(events, { period: "24h", nowMs: NOW, tz: TZ, peerOf: () => "B", keep: 7 });
+  assert.equal(s.totals.forwards, 50);
+  assert.equal(s.forwards.length, 7);
+  assert.equal(s.forwards[0].time, NOW - 1 * 60000);
+  assert.equal(s.forwards[6].time, NOW - 7 * 60000);
 });
 
-function stubLnd({ pages, aliases = {}, closed = [] }) {
+function stubLnd({ pages, aliases = {}, closed = [], slow = 0 }) {
   const calls = { reads: [], nodeInfo: 0 };
   return {
     calls,
     lnd: {
       getForwardingEvents: async (start, end, offset, max) => {
         calls.reads.push({ start, end, offset, max });
+        if (slow) {
+          await new Promise((r) => setTimeout(r, slow));
+        }
         const page = pages[calls.reads.length - 1] || [];
         return { forwardingEvents: page, lastOffsetIndex: String(offset + page.length) };
       },
@@ -121,52 +155,78 @@ function stubLnd({ pages, aliases = {}, closed = [] }) {
   };
 }
 
-test("the view pages through lnd's log, names peers, and pages its forwards", async () => {
-  const many = Array.from({ length: 10000 }, (_, i) => ev(5 + i * 0.001, "200", 1));
+test("the view pages through lnd's log, names peers, and pages its forwards by cursor", async () => {
+  const many = Array.from({ length: 10000 }, (_, i) => ev(60 - i * 0.001, "200", 1));
   const { lnd, calls } = stubLnd({ pages: [many, [ev(1, "300", 5)]], aliases: { A: "Alice", B: "B‮ob" } });
   let clock = NOW;
   const routing = createRouting({ lnd: () => lnd, now: () => clock });
-  const first = await routing.get({ period: "30d", tzOffset: TZ, offset: 0, limit: 2 });
-  // Two reads: the first page was full, so it asked from where it ended.
+  const first = await routing.get({ period: "30d", tz: TZ, limit: 2 });
+  // Two reads, from one fixed start: the first page was full.
   assert.equal(calls.reads.length, 2);
   assert.equal(calls.reads[1].offset, 10000);
-  assert.equal(calls.reads[0].max, 10000);
-  assert.equal(first.total, 10001);
+  assert.equal(calls.reads[1].start, calls.reads[0].start);
+  assert.equal(calls.reads[0].start, Math.floor((NOW - 30 * DAY) / 1000));
   assert.equal(first.totals.forwards, 10001);
+  assert.equal(first.listed, 5000);
+  assert.equal(first.more, true);
   assert.equal(first.forwards.length, 2);
   assert.equal(first.forwards[0].in.alias, "Alice");
   // A peer's bidirectional override is taken out of its alias.
   assert.equal(first.topPeers[0].alias, "Bob");
-  assert.equal(first.capped, false);
 
-  // The next page, within 30 s: no new reads, aliases remembered.
+  // The next page, from the last one listed: no new reads, aliases kept.
   const lookups = calls.nodeInfo;
-  const second = await routing.get({ period: "30d", tzOffset: TZ, offset: 2, limit: 2 });
+  const second = await routing.get({ period: "30d", tz: TZ, before: first.forwards[1].ns, limit: 2 });
   assert.equal(calls.reads.length, 2);
-  assert.equal(second.offset, 2);
   assert.equal(calls.nodeInfo, lookups);
+  assert.ok(BigInt(second.forwards[0].ns) < BigInt(first.forwards[1].ns));
+  assert.notEqual(second.forwards[0].ns, first.forwards[1].ns);
 
-  // After 30 s it reads again (the stub has nothing more: one read).
-  clock += 31000;
-  await routing.get({ period: "30d", tzOffset: TZ });
+  // Within a minute the kept answer serves; after it, the log is read again.
+  clock += 59000;
+  await routing.get({ period: "30d", tz: TZ });
+  assert.equal(calls.reads.length, 2);
+  clock += 2000;
+  await routing.get({ period: "30d", tz: TZ });
   assert.equal(calls.reads.length, 3);
 });
 
-test("the totals say when the period has more forwards than are read", async () => {
-  const full = Array.from({ length: 10000 }, (_, i) => ev(5 + i * 0.0001, "200", 1));
-  const { lnd } = stubLnd({ pages: Array.from({ length: 25 }, () => full) });
+test("reads running at once are shared, and a refresh reads again after a few seconds", async () => {
+  const { lnd, calls } = stubLnd({ pages: [[ev(5, "200", 3)], [ev(5, "200", 3)], [ev(5, "200", 3)]], slow: 20 });
+  let clock = NOW;
+  const routing = createRouting({ lnd: () => lnd, now: () => clock });
+  await Promise.all([routing.get({ period: "7d", tz: TZ }), routing.get({ period: "7d", tz: TZ }), routing.get({ period: "7d", tz: TZ, limit: 0 })]);
+  assert.equal(calls.reads.length, 1);
+  clock += 3000;
+  await routing.get({ period: "7d", tz: TZ, fresh: true });
+  assert.equal(calls.reads.length, 1, "a refresh right after a read gets the same answer");
+  clock += 3000;
+  await routing.get({ period: "7d", tz: TZ, fresh: true });
+  assert.equal(calls.reads.length, 2);
+});
+
+test("only a few answers are kept", async () => {
+  const { lnd, calls } = stubLnd({ pages: [] });
   const routing = createRouting({ lnd: () => lnd, now: () => NOW });
-  const res = await routing.get({ period: "24h", tzOffset: TZ, limit: 0 });
-  assert.equal(res.capped, true);
-  assert.equal(res.totals.forwards, 200000);
-  assert.deepEqual(res.forwards, []);
+  const zones = ["UTC", "Europe/Berlin", "America/Chicago", "Asia/Tokyo", "Australia/Sydney", "Europe/London", "America/New_York", "Asia/Kolkata", "Africa/Lagos", "America/Sao_Paulo", "Pacific/Auckland", "Asia/Dubai", "Europe/Paris", "America/Denver"];
+  for (const z of zones) {
+    await routing.get({ period: "24h", tz: z, limit: 0 });
+  }
+  const reads = calls.reads.length;
+  // The first zone was dropped to keep at most 12: asked again, it reads.
+  await routing.get({ period: "24h", tz: "UTC", limit: 0 });
+  assert.equal(calls.reads.length, reads + 1);
+  // The latest is still kept.
+  await routing.get({ period: "24h", tz: "America/Denver", limit: 0 });
+  assert.equal(calls.reads.length, reads + 1);
 });
 
 test("closed channels still name their peer", async () => {
   const { lnd } = stubLnd({ pages: [[ev(5, "500", 3)]], closed: [{ chanId: "500", remotePubkey: "Z" }], aliases: { Z: "Zed" } });
   const routing = createRouting({ lnd: () => lnd, now: () => NOW });
-  const res = await routing.get({ period: "7d", tzOffset: TZ });
+  const res = await routing.get({ period: "7d", tz: TZ });
   assert.equal(res.forwards[0].out.pubkey, "Z");
   assert.equal(res.forwards[0].out.alias, "Zed");
-  assert.equal(cleanAlias("  a\u0007b  "), "ab");
+  assert.equal(res.more, false);
+  assert.equal(cleanAlias("  a\u0007b   "), "ab");
 });

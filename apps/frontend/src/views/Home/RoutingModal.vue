@@ -29,15 +29,17 @@
             v-for="p in periods"
             :key="p.value"
             type="button"
-            :class="{ active: period === p.value }"
-            :aria-pressed="period === p.value ? 'true' : 'false'"
+            :class="{ active: shownPeriod === p.value }"
+            :aria-pressed="shownPeriod === p.value ? 'true' : 'false'"
             :disabled="loading"
             @click="choose(p.value)"
           >
             {{ p.label }}
           </button>
         </div>
-        <b-button variant="link" size="sm" class="p-0 mb-1" :disabled="loading" @click="load()">Refresh</b-button>
+        <b-button variant="link" size="sm" class="p-0 mb-1" :disabled="loading" @click="load(period, true)">{{
+          loading && data ? "Updating…" : "Refresh"
+        }}</b-button>
       </div>
 
       <small v-if="error" class="text-danger d-block mb-3">{{ error }}</small>
@@ -48,7 +50,13 @@
         <!-- Headline figures -->
         <b-row class="mb-2">
           <b-col cols="4">
-            <stat title="Earned" :value="earnedSats" :decimals="earnedDecimals" :suffix="earnedSuffix"></stat>
+            <stat
+              title="Earned"
+              :value="data.totals.feeMsat / 1000"
+              :decimals="feeDecimals(data.totals.feeMsat)"
+              :suffix="feeUnit(data.totals.feeMsat)"
+              compact
+            ></stat>
           </b-col>
           <b-col cols="4">
             <stat
@@ -57,16 +65,13 @@
               :suffix="unit | formatUnit"
               :hasDecimals="unit === 'btc'"
               abbreviateValue
+              compact
             ></stat>
           </b-col>
           <b-col cols="4">
-            <stat title="Forwards" :value="data.totals.forwards" suffix=""></stat>
+            <stat title="Forwards" :value="data.totals.forwards" suffix="" compact></stat>
           </b-col>
         </b-row>
-        <small v-if="data.capped" class="text-muted d-block mb-3"
-          >This period has more than 200,000 forwards; the figures count the
-          first 200,000.</small
-        >
 
         <!-- Nothing routed -->
         <div v-if="data.totals.forwards === 0" class="neu-card p-3 mb-2">
@@ -81,59 +86,63 @@
 
         <template v-else>
           <!-- Earned per bucket -->
-          <div class="d-flex justify-content-between align-items-baseline mb-1">
-            <small class="font-weight-bold">{{ chartTitle }}</small>
-            <small class="text-muted">{{ maxLabel }}</small>
-          </div>
-          <div class="routing-chart mb-1" role="list" :aria-label="chartTitle">
-            <div class="routing-grid"></div>
-            <div
-              v-for="(b, i) in data.buckets"
-              :key="b.start"
-              class="routing-slot"
-              role="listitem"
-              tabindex="0"
-              :aria-label="slotLabel(b)"
-              @mouseenter="hover = i"
-              @mouseleave="hover = -1"
-              @focus="hover = i"
-              @blur="hover = -1"
-            >
+          <small class="font-weight-bold d-block mb-1">{{ chartTitle }}</small>
+          <div class="routing-chart mb-1">
+            <div class="routing-grid">
+              <small class="routing-grid-label">{{ fee(top) }}</small>
+            </div>
+            <div class="routing-columns" role="listbox" :aria-label="chartTitle" @keydown="onKey">
               <div
-                v-if="b.feeMsat > 0"
-                class="routing-column"
-                :class="{ active: hover === i }"
-                :style="{ height: columnHeight(b) }"
-              ></div>
-              <div v-if="hover === i" class="routing-tip" :class="tipSide(i)">
-                <div class="font-weight-bold">{{ bucketName(b) }}</div>
-                <template v-if="b.forwards">
-                  <div>{{ fee(b.feeMsat) }} earned</div>
-                  <div class="text-muted">
-                    {{ b.forwards }} forward{{ b.forwards === 1 ? "" : "s" }} ·
-                    {{ routedSats(b.routedMsat) | unit | localize }} {{ unit | formatUnit }} routed
-                  </div>
-                </template>
-                <div v-else class="text-muted">Nothing routed</div>
+                v-for="(b, i) in data.buckets"
+                :key="b.start"
+                :ref="`slot${i}`"
+                class="routing-slot"
+                role="option"
+                :aria-selected="hover === i ? 'true' : 'false'"
+                :tabindex="i === focusIndex ? 0 : -1"
+                :aria-label="slotLabel(b, i)"
+                @mouseenter="hover = i"
+                @mouseleave="hover = -1"
+                @focus="hover = i; focusIndex = i"
+                @blur="hover = -1"
+              >
+                <div
+                  v-if="b.feeMsat > 0"
+                  class="routing-column"
+                  :class="{ active: hover === i }"
+                  :style="{ height: columnHeight(b) }"
+                ></div>
+                <div v-if="hover === i" class="routing-tip" :class="tipSide(i)">
+                  <div class="font-weight-bold">{{ bucketName(b, i) }}</div>
+                  <template v-if="b.forwards">
+                    <div>{{ fee(b.feeMsat) }} earned</div>
+                    <div class="text-muted">
+                      {{ b.forwards }} forward{{ b.forwards === 1 ? "" : "s" }} ·
+                      {{ routedSats(b.routedMsat) | unit | localize }} {{ unit | formatUnit }} routed
+                    </div>
+                  </template>
+                  <div v-else class="text-muted">Nothing routed</div>
+                </div>
               </div>
             </div>
           </div>
           <div class="routing-ticks mb-3" aria-hidden="true">
             <div v-for="(b, i) in data.buckets" :key="b.start" class="routing-tick">
-              <span>{{ tick(b, i) }}</span>
+              <span :class="tickSide(i)">{{ tick(b, i) }}</span>
             </div>
           </div>
 
-          <!-- Top channels -->
-          <small class="font-weight-bold d-block mb-1">Top channels by fees</small>
+          <!-- Top peers -->
+          <small class="font-weight-bold d-block mb-1">Top peers by fees</small>
           <small class="text-muted d-block mb-2"
-            >A fee is earned on the channel a payment leaves by, so these are
-            the peers your payments go out to.</small
+            >Your node earns a fee on the channel a payment leaves by, so this
+            ranks peers by the fees on payments your node passed on to
+            them.</small
           >
           <div class="mb-3">
             <div v-for="p in data.topPeers" :key="p.pubkey || p.scid" class="routing-peer">
               <div class="routing-peer-name text-truncate" :title="p.pubkey || ''">
-                <span v-if="p.alias">{{ p.alias }}</span>
+                <span v-if="p.alias">{{ clean(p.alias) }}</span>
                 <span v-else-if="p.pubkey" class="text-monospace">{{ short(p.pubkey) }}</span>
                 <span v-else class="text-muted">Channel {{ p.scid }}</span>
               </div>
@@ -147,30 +156,36 @@
           </div>
 
           <!-- Forwards -->
-          <small class="font-weight-bold d-block mb-2">Forwards ({{ data.total.toLocaleString() }})</small>
+          <small class="font-weight-bold d-block mb-2">Forwards ({{ data.totals.forwards.toLocaleString() }})</small>
           <div
-            v-for="(f, i) in forwards"
-            :key="`${f.time}-${i}`"
+            v-for="f in forwards"
+            :key="f.ns"
             class="routing-forward d-flex justify-content-between align-items-center"
           >
             <div class="mr-2" style="min-width: 0;">
               <div class="text-truncate" :title="routeTitle(f)">
                 {{ name(f.in) }} <span class="text-muted" aria-label="to">→</span> {{ name(f.out) }}
               </div>
-              <small class="text-muted d-block" :title="exact(f.time)"
+              <small class="text-muted d-block text-truncate" :title="exact(f.time)"
                 >{{ ago(f.time) }} · {{ routedSats(f.amtOutMsat) | unit | localize }}
                 {{ unit | formatUnit }} routed</small
               >
             </div>
             <div class="text-right flex-shrink-0">
-              <span class="font-weight-bold">+{{ fee(f.feeMsat) }}</span>
+              <span class="font-weight-bold d-block">+{{ fee(f.feeMsat) }}</span>
+              <small class="text-muted">{{ ppm(f) }}</small>
             </div>
           </div>
-          <div v-if="forwards.length < data.total" class="text-center mt-2">
-            <b-button variant="link" size="sm" :disabled="loadingMore" @click="more">{{
+          <div v-if="more" class="text-center mt-2">
+            <b-button variant="link" size="sm" :disabled="loadingMore" @click="showMore">{{
               loadingMore ? "Loading…" : "Show more"
             }}</b-button>
           </div>
+          <small v-else-if="data.totals.forwards > forwards.length" class="text-muted d-block text-center mt-2"
+            >Showing the newest {{ forwards.length.toLocaleString() }} of
+            {{ data.totals.forwards.toLocaleString() }} forwards; the figures
+            above count them all.</small
+          >
         </template>
       </div>
     </div>
@@ -182,10 +197,30 @@ import moment from "moment";
 import API from "@/helpers/api";
 import getErrorMessage from "@/helpers/error-message";
 import { cleanAlias, shortPubkey } from "@/helpers/peer-name.js";
-import { bucketLabel, chartTitle, feeSats, feeUnit, niceMax, periodPhrase, tickLabel } from "@/helpers/routing.js";
+import {
+  bucketLabel,
+  chartTitle,
+  feeDecimals,
+  feePpm,
+  feeSats,
+  feeUnit,
+  niceMax,
+  periodPhrase,
+  tickLabel,
+} from "@/helpers/routing.js";
 import Stat from "@/components/Utility/Stat";
 
 const PAGE = 25;
+
+// The viewer's time zone, by name, so days and months fall where they do
+// here, daylight saving changes included.
+function timeZone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch (error) {
+    return "UTC";
+  }
+}
 
 export default {
   components: { Stat },
@@ -197,18 +232,26 @@ export default {
         { value: "30d", label: "30 days" },
         { value: "1y", label: "1 year" },
       ],
+      // The period shown, and the one asked for while it loads: the
+      // buttons follow what is being fetched, and fall back on failure.
       period: "30d",
+      asking: "",
       data: null,
       forwards: [],
+      more: false,
       loading: false,
       loadingMore: false,
       error: "",
       hover: -1,
+      focusIndex: 0,
     };
   },
   computed: {
     unit() {
       return this.$store.state.system.unit;
+    },
+    shownPeriod() {
+      return this.asking || this.period;
     },
     phrase() {
       return periodPhrase(this.period);
@@ -219,70 +262,88 @@ export default {
     top() {
       return niceMax(Math.max(0, ...this.data.buckets.map((b) => b.feeMsat)));
     },
-    maxLabel() {
-      return this.top ? `up to ${this.fee(this.top)}` : "";
-    },
-    earnedSats() {
-      return this.data.totals.feeMsat / 1000;
-    },
-    earnedDecimals() {
-      const s = this.earnedSats;
-      return s >= 1000 || Number.isInteger(s) ? 0 : s >= 10 ? 1 : 3;
-    },
-    earnedSuffix() {
-      return feeUnit(this.data.totals.feeMsat);
-    },
   },
   methods: {
     open() {
-      this.load();
+      this.load(this.period);
     },
     choose(period) {
       if (period !== this.period) {
-        this.period = period;
-        this.load();
+        this.load(period);
       }
     },
-    url(offset, limit) {
-      const tz = new Date().getTimezoneOffset();
-      return `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?period=${this.period}&tz=${tz}&offset=${offset}&limit=${limit}`;
+    url(period, { before, limit, fresh } = {}) {
+      const q = [`period=${period}`, `tz=${encodeURIComponent(timeZone())}`, `limit=${limit === undefined ? PAGE : limit}`];
+      if (before) {
+        q.push(`before=${before}`);
+      }
+      if (fresh) {
+        q.push("fresh=1");
+      }
+      return `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?${q.join("&")}`;
     },
-    async load() {
+    async load(period, fresh = false) {
       this.loading = true;
+      this.asking = period;
       this.error = "";
       this.hover = -1;
       try {
-        const res = await API.get(this.url(0, PAGE));
-        if (!res || !res.totals) {
-          throw new Error("No answer from the node.");
-        }
+        const res = await API.getStrict(this.url(period, { fresh }));
+        this.period = period;
         this.data = res;
         this.forwards = res.forwards;
+        this.more = res.more;
+        this.focusIndex = Math.max(0, res.buckets.length - 1);
       } catch (error) {
         this.error = getErrorMessage(error, "Unable to read the routing history.");
       }
+      this.asking = "";
       this.loading = false;
     },
-    async more() {
+    async showMore() {
+      const last = this.forwards[this.forwards.length - 1];
+      if (!last) {
+        return;
+      }
       this.loadingMore = true;
       try {
-        const res = await API.get(this.url(this.forwards.length, PAGE));
-        if (res && res.forwards) {
-          this.forwards = this.forwards.concat(res.forwards);
-          this.data.total = res.total;
-        }
+        const res = await API.getStrict(this.url(this.period, { before: last.ns }));
+        this.forwards = this.forwards.concat(res.forwards);
+        this.more = res.more;
       } catch (error) {
         this.error = getErrorMessage(error, "Unable to read more forwards.");
       }
       this.loadingMore = false;
     },
+    // Left and right arrows move along the columns; one tab stop for all.
+    onKey(event) {
+      const n = this.data.buckets.length;
+      const step = { ArrowLeft: -1, ArrowRight: 1, Home: -n, End: n }[event.key];
+      if (step === undefined) {
+        return;
+      }
+      event.preventDefault();
+      const i = Math.min(n - 1, Math.max(0, this.focusIndex + step));
+      this.focusIndex = i;
+      const el = this.$refs[`slot${i}`];
+      (Array.isArray(el) ? el[0] : el).focus();
+    },
+    fee(msat) {
+      return `${feeSats(msat)} ${feeUnit(msat)}`;
+    },
+    feeDecimals(msat) {
+      return feeDecimals(msat);
+    },
+    feeUnit(msat) {
+      return feeUnit(msat);
+    },
+    ppm(f) {
+      return feePpm(f.feeMsat, f.amtOutMsat);
+    },
     // A routed amount in whole sats: the msat precision fees need is noise
     // on a volume.
     routedSats(msat) {
       return Math.round((Number(msat) || 0) / 1000);
-    },
-    fee(msat) {
-      return `${feeSats(msat)} ${feeUnit(msat)}`;
     },
     columnHeight(b) {
       // At least 2px, so the smallest earning still shows.
@@ -292,19 +353,29 @@ export default {
       const n = this.data.buckets.length;
       return i < n / 4 ? "left" : i >= (3 * n) / 4 ? "right" : "";
     },
-    bucketName(b) {
-      return bucketLabel(b.start, this.data.unit);
+    tickSide(i) {
+      const n = this.data.buckets.length;
+      return i === 0 ? "first" : i === n - 1 ? "last" : "";
+    },
+    // The first column starts with the period, usually inside its hour,
+    // day or month: it says from when.
+    bucketName(b, i) {
+      const name = bucketLabel(b.label, this.data.unit);
+      return i === 0 && this.data.unit !== "hour" ? `${name}, from ${moment(b.start).format("HH:mm")}` : name;
     },
     tick(b, i) {
-      return tickLabel(b.start, this.data.unit, i, this.data.buckets.length);
+      return tickLabel(b.label, this.data.unit, i, this.data.buckets.length);
     },
-    slotLabel(b) {
+    slotLabel(b, i) {
       const what = b.forwards ? `${this.fee(b.feeMsat)} earned, ${b.forwards} forwards` : "nothing routed";
-      return `${this.bucketName(b)}: ${what}`;
+      return `${this.bucketName(b, i)}: ${what}`;
     },
     meter(p) {
       const max = Math.max(...this.data.topPeers.map((x) => x.feeMsat)) || 1;
       return `${Math.max(2, (p.feeMsat / max) * 100)}%`;
+    },
+    clean(alias) {
+      return cleanAlias(alias);
     },
     name(peer) {
       return cleanAlias(peer.alias) || (peer.pubkey ? shortPubkey(peer.pubkey) : `Channel ${peer.scid}`);
@@ -342,10 +413,15 @@ export default {
 }
 #routing-modal .routing-chart {
   position: relative;
+  height: 120px;
+  margin-top: 18px;
+  border-bottom: 1px solid var(--routing-track);
+}
+#routing-modal .routing-columns {
+  position: absolute;
+  inset: 0;
   display: flex;
   align-items: flex-end;
-  height: 120px;
-  border-bottom: 1px solid var(--routing-track);
 }
 #routing-modal .routing-grid {
   position: absolute;
@@ -353,6 +429,12 @@ export default {
   left: 0;
   right: 0;
   border-top: 1px dashed var(--routing-track);
+}
+#routing-modal .routing-grid-label {
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+  color: var(--theme-muted, #6c757d);
 }
 #routing-modal .routing-slot {
   position: relative;
@@ -419,6 +501,15 @@ export default {
   font-size: 0.7rem;
   white-space: nowrap;
   color: var(--theme-muted, #6c757d);
+}
+#routing-modal .routing-tick span.first {
+  left: 0;
+  transform: none;
+}
+#routing-modal .routing-tick span.last {
+  left: auto;
+  right: 0;
+  transform: none;
 }
 #routing-modal .routing-peer {
   display: flex;
@@ -491,11 +582,18 @@ export default {
   color: #111722;
 }
 @media (max-width: 575px) {
+  /* Name and figure on one line, the bar the full width under them, so the
+     bars line up and the figure never wraps. */
   #routing-modal .routing-peer-name {
-    flex-basis: 100%;
+    flex: 1 1 0;
   }
   #routing-modal .routing-peer-figure {
-    flex-basis: 11rem;
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+  #routing-modal .routing-meter {
+    order: 3;
+    flex-basis: 100%;
   }
 }
 </style>

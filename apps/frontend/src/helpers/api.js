@@ -84,6 +84,13 @@ function csrfHeaders() {
 
 // Helper methods for making API requests
 const API = {
+  // A GET that throws on failure, so the caller can show the node's reason;
+  // get() below logs it and answers false.
+  async getStrict(url) {
+    const headers = store.state.user.jwt ? { Authorization: `JWT ${store.state.user.jwt}` } : {};
+    return (await axios({ method: "get", url, headers })).data;
+  },
+
   async get(url, data = {}, auth = true) {
     let response;
 

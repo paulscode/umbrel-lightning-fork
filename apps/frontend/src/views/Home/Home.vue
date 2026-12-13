@@ -240,42 +240,45 @@
                   abbreviateValue
                 ></stat>
               </b-col>
-              <!-- Routing, the last 30 days: opens the routing history. -->
-              <b-col col cols="6">
-                <div
-                  v-b-modal.routing-modal
-                  class="peers-stat"
-                  role="button"
-                  tabindex="0"
-                  title="Payments routed through your node in the last 30 days"
-                  @keyup.enter="$bvModal.show('routing-modal')"
-                >
-                  <stat
-                    title="Routed, 30 days"
-                  compact
-                    :value="routing30d.forwards"
-                    :suffix="routing30d.forwards === 1 ? 'Forward' : 'Forwards'"
-                  ></stat>
-                </div>
-              </b-col>
-              <b-col col cols="6">
-                <div
-                  v-b-modal.routing-modal
-                  class="peers-stat"
-                  role="button"
-                  tabindex="0"
-                  title="Fees your node earned routing payments in the last 30 days"
-                  @keyup.enter="$bvModal.show('routing-modal')"
-                >
-                  <stat
-                    title="Earned, 30 days"
-                  compact
-                    :value="routing30d.feeMsat === -1 ? -1 : routing30d.feeMsat / 1000"
-                    :decimals="routingDecimals"
-                    :suffix="routing30d.feeMsat === 1000 ? 'Sat' : 'Sats'"
-                  ></stat>
-                </div>
-              </b-col>
+              <!-- Routing, the last 30 days: opens the routing history.
+                   Hidden when the node can't say. -->
+              <template v-if="routing30d.forwards !== null">
+                <b-col col cols="6">
+                  <div
+                    v-b-modal.routing-modal
+                    class="peers-stat"
+                    role="button"
+                    tabindex="0"
+                    title="Payments routed through your node in the last 30 days"
+                    @keyup.enter="$bvModal.show('routing-modal')"
+                  >
+                    <stat
+                      title="Forwards, 30 days"
+                      compact
+                      :value="routing30d.forwards"
+                      suffix=""
+                    ></stat>
+                  </div>
+                </b-col>
+                <b-col col cols="6">
+                  <div
+                    v-b-modal.routing-modal
+                    class="peers-stat"
+                    role="button"
+                    tabindex="0"
+                    title="Fees your node earned routing payments in the last 30 days"
+                    @keyup.enter="$bvModal.show('routing-modal')"
+                  >
+                    <stat
+                      title="Earned, 30 days"
+                      compact
+                      :value="routing30d.feeMsat === -1 ? -1 : routing30d.feeMsat / 1000"
+                      :decimals="routingDecimals"
+                      :suffix="routingUnit"
+                    ></stat>
+                  </div>
+                </b-col>
+              </template>
             </b-row>
           </div>
         </card-widget>
@@ -442,6 +445,7 @@ import ChannelOpen from "@/components/Channels/Open";
 import OffersModal from "@/views/Home/OffersModal";
 import PeersModal from "@/views/Home/PeersModal";
 import RoutingModal from "@/views/Home/RoutingModal";
+import { feeDecimals, feeUnit } from "@/helpers/routing.js";
 import MacaroonsModal from "@/views/Home/MacaroonsModal";
 import MobileAppModal from "@/views/Home/MobileAppModal";
 import MempoolModal from "@/views/Home/MempoolModal";
@@ -543,14 +547,12 @@ export default {
     nodeColor() {
       return /^#[0-9a-fA-F]{6}$/.test(this.color || "") ? this.color : "";
     },
-    // Earned fees are often a fraction of a sat: three decimals below 10
-    // sats, one below 1,000, whole sats above.
+    // The same decimals and unit as the Routing window gives a fee.
     routingDecimals() {
-      const sats = this.routing30d.feeMsat / 1000;
-      if (sats < 0 || Number.isInteger(sats) || sats >= 1000) {
-        return 0;
-      }
-      return sats >= 10 ? 1 : 3;
+      return this.routing30d.feeMsat > 0 ? feeDecimals(this.routing30d.feeMsat) : 0;
+    },
+    routingUnit() {
+      return feeUnit(this.routing30d.feeMsat);
     },
     isStartOS() {
       return this.platform === "startos";

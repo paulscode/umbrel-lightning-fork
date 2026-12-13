@@ -298,25 +298,32 @@ test("routing fees read as precisely as they need to", () => {
 });
 
 test("the chart's scale and labels", () => {
-  const { niceMax, tickLabel, bucketLabel, chartTitle, periodPhrase } = routing;
+  const { niceMax, tickLabel, bucketLabel, chartTitle, periodPhrase, feeDecimals, feePpm } = routing;
   assert.equal(niceMax(0), 0);
-  assert.equal(niceMax(2447), 5000);
+  assert.equal(niceMax(2447), 2500);
+  assert.equal(niceMax(6000), 10000);
   assert.equal(niceMax(1000), 1000);
   assert.equal(niceMax(0.0042), 0.005);
   assert.equal(niceMax(11), 20);
-  // Local times: build them from local fields.
-  const noon = new Date(2026, 11, 12, 12).getTime();
-  assert.equal(tickLabel(noon, "hour", 0, 24), "12:00");
-  assert.equal(tickLabel(new Date(2026, 11, 12, 13).getTime(), "hour", 1, 24), "");
-  assert.equal(tickLabel(noon, "day", 0, 7), "Sat");
+  const sat = { y: 2026, m: 11, d: 12, h: 7, wd: 6 };
+  assert.equal(bucketLabel(sat, "hour"), "Sat 12 Dec, 07:00 to 08:00");
+  assert.equal(bucketLabel({ ...sat, h: 23 }, "hour"), "Sat 12 Dec, 23:00 to 00:00");
+  assert.equal(bucketLabel(sat, "day"), "Sat 12 Dec");
+  assert.equal(bucketLabel(sat, "month"), "Dec 2026");
+  assert.equal(tickLabel({ ...sat, h: 12 }, "hour", 0, 25), "12:00");
+  assert.equal(tickLabel(sat, "hour", 1, 25), "");
+  assert.equal(tickLabel(sat, "day", 0, 8), "Sat");
   // A month: every 7th day counting back from today (the last column).
-  assert.equal(tickLabel(noon, "day", 29, 30), "12 Dec");
-  assert.equal(tickLabel(noon, "day", 28, 30), "");
-  assert.equal(tickLabel(noon, "day", 22, 30), "12 Dec");
-  assert.equal(tickLabel(noon, "month", 0, 12), "Dec");
-  assert.equal(bucketLabel(noon, "day"), "Sat 12 Dec");
-  assert.equal(bucketLabel(noon, "month"), "Dec 2026");
-  assert.equal(bucketLabel(noon, "hour"), "12:00");
+  assert.equal(tickLabel(sat, "day", 30, 31), "12 Dec");
+  assert.equal(tickLabel(sat, "day", 29, 31), "");
+  assert.equal(tickLabel(sat, "day", 23, 31), "12 Dec");
+  assert.equal(tickLabel(sat, "month", 0, 13), "Dec");
   assert.equal(chartTitle("day"), "Earned per day");
   assert.equal(periodPhrase("7d"), "in the last 7 days");
+  // One decimals rule for every fee.
+  assert.equal(feeDecimals(12345), 3);
+  assert.equal(feeDecimals(12500), 1);
+  assert.equal(feeDecimals(626000), 0);
+  assert.equal(feePpm(626000, 250000000), "2,504 ppm");
+  assert.equal(feePpm(1, 0), "");
 });

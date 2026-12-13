@@ -1,44 +1,142 @@
 // Routing history: the payments other nodes sent through this node's channels
 // (lnd's forwarding log), summed over a period for the Routing view. Pure
-// functions; logic/routing.js fetches and caches.
+// functions; logic/routing.js reads lnd and caches.
 //
-// Periods are counted in the viewer's local time, from tzOffset (minutes, as
-// the browser's Date.getTimezoneOffset gives it): "7 days" is today and the six
-// days before, so the columns line up with the dates people read. A daylight
-// saving change inside the period shifts the older buckets by its hour.
+// A period is rolling, as lncli feereport and other tools count it: the last
+// 24 hours, 7, 30 or 365 days up to now. Its columns are whole hours, days or
+// months in the viewer's time zone (an IANA name, so daylight saving changes
+// fall where they do), with the first one cut to the period's start. Each
+// column carries its own local date for its label.
 
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
 
 const PERIODS = {
-  "24h": { unit: "hour", count: 24 },
-  "7d": { unit: "day", count: 7 },
-  "30d": { unit: "day", count: 30 },
-  "1y": { unit: "month", count: 12 },
+  "24h": { unit: "hour", span: DAY },
+  "7d": { unit: "day", span: 7 * DAY },
+  "30d": { unit: "day", span: 30 * DAY },
+  "1y": { unit: "month", span: 365 * DAY },
 };
 
-// The bucket starts for a period ending now, oldest first, as UTC
-// milliseconds, plus where the last one ends.
-function buckets(period, nowMs, tzOffset) {
-  const spec = PERIODS[period];
-  if (!spec) {
+function isPeriod(name) {
+  return Object.prototype.hasOwnProperty.call(PERIODS, name);
+}
+
+// Whether tz names a time zone this server knows.
+function isZone(tz) {
+  if (typeof tz !== "string" || !tz || tz.length > 64) {
+    return false;
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+const formats = new Map();
+function format(tz) {
+  if (!formats.has(tz)) {
+    formats.set(
+      tz,
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: tz,
+        year: "numeric",
+        month: "numeric",
+        day: "numeric",
+        hour: "numeric",
+        minute: "numeric",
+        weekday: "short",
+        hourCycle: "h23",
+      })
+    );
+  }
+  return formats.get(tz);
+}
+
+const WEEKDAYS = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+// The local wall time of an instant: year, month (0-11), day, hour, minute,
+// weekday (0 Sunday).
+function localParts(ms, tz) {
+  const p = {};
+  for (const { type, value } of format(tz).formatToParts(new Date(ms))) {
+    p[type] = value;
+  }
+  return {
+    y: Number(p.year),
+    m: Number(p.month) - 1,
+    d: Number(p.day),
+    h: Number(p.hour) % 24,
+    min: Number(p.minute),
+    wd: WEEKDAYS[p.weekday],
+  };
+}
+
+// The instant a local wall time falls at in tz. Twice round, so it lands on
+// the right side of a daylight saving change; a time a change skips comes
+// out an hour later, as clocks show it.
+function zonedTime(y, m, d, h, tz) {
+  const wall = Date.UTC(y, m, d, h);
+  let t = wall;
+  for (let i = 0; i < 2; i++) {
+    const p = localParts(t, tz);
+    const offset = Date.UTC(p.y, p.m, p.d, p.h, p.min) - t;
+    t = wall - offset;
+  }
+  return t;
+}
+
+// The start of the hour, day or month holding an instant, in tz, and the
+// start of the next one.
+function unitStart(ms, unit, tz) {
+  const p = localParts(ms, tz);
+  if (unit === "hour") {
+    return zonedTime(p.y, p.m, p.d, p.h, tz);
+  }
+  if (unit === "day") {
+    return zonedTime(p.y, p.m, p.d, 0, tz);
+  }
+  return zonedTime(p.y, p.m, 1, 0, tz);
+}
+
+function nextStart(start, unit, tz) {
+  const p = localParts(start, tz);
+  if (unit === "hour") {
+    // Local hours line up with absolute ones, also across a change (the
+    // repeated hour is two columns, the skipped one none).
+    return start + HOUR;
+  }
+  if (unit === "day") {
+    return zonedTime(p.y, p.m, p.d + 1, 0, tz);
+  }
+  return zonedTime(p.y, p.m + 1, 1, 0, tz);
+}
+
+// A period's columns, oldest first: each with its start and end (the first
+// starts at the period's start, the last ends now) and its local date.
+function buckets(period, nowMs, tz) {
+  if (!isPeriod(period)) {
     throw new Error(`unknown period ${period}`);
   }
-  const shift = -(Number(tzOffset) || 0) * 60 * 1000; // UTC to local
-  const local = new Date(nowMs + shift); // read with getUTC*: local fields
-  const starts = [];
-  for (let i = spec.count - 1; i >= 0; i--) {
-    let startLocal;
-    if (spec.unit === "hour") {
-      startLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate(), local.getUTCHours() - i);
-    } else if (spec.unit === "day") {
-      startLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - i);
-    } else {
-      startLocal = Date.UTC(local.getUTCFullYear(), local.getUTCMonth() - i, 1);
-    }
-    starts.push(startLocal - shift);
+  const { unit, span } = PERIODS[period];
+  const start = nowMs - span;
+  const rows = [];
+  let s = unitStart(start, unit, tz);
+  // At most 400 columns (a year of days would be 366): a guard, not a limit
+  // any period reaches.
+  while (s <= nowMs && rows.length < 400) {
+    const n = Math.max(nextStart(s, unit, tz), s + HOUR);
+    const p = localParts(s, tz);
+    rows.push({
+      start: Math.max(s, start),
+      end: Math.min(n, nowMs),
+      label: { y: p.y, m: p.m, d: p.d, h: p.h, wd: p.wd },
+    });
+    s = n;
   }
-  return { unit: spec.unit, starts, end: nowMs };
+  return { unit, start, end: nowMs, rows };
 }
 
 const num = (v) => Number(v) || 0;
@@ -47,13 +145,17 @@ const num = (v) => Number(v) || 0;
 // channel ids as strings, and the amounts in millisatoshis. Nodes before
 // the msat fields gave whole sats only.
 function normalize(e) {
-  const ns = String((e && e.timestampNs) || "");
-  const ms = ns.length > 6 ? Number(ns.slice(0, -6)) : num(e && e.timestamp) * 1000;
-  const amtIn = e && e.amtInMsat !== undefined && String(e.amtInMsat) !== "0" ? num(e.amtInMsat) : num(e && e.amtIn) * 1000;
-  const amtOut = e && e.amtOutMsat !== undefined && String(e.amtOutMsat) !== "0" ? num(e.amtOutMsat) : num(e && e.amtOut) * 1000;
-  const fee = e && e.feeMsat !== undefined ? num(e.feeMsat) : num(e && e.fee) * 1000;
+  let ns = String((e && e.timestampNs) || "");
+  if (!/^[1-9][0-9]{6,}$/.test(ns)) {
+    ns = `${Math.max(0, Math.floor(num(e && e.timestamp)))}000000000`;
+  }
+  const ms = Number(ns.slice(0, -6));
+  const amtIn = e && String(e.amtInMsat || "0") !== "0" ? num(e.amtInMsat) : num(e && e.amtIn) * 1000;
+  const amtOut = e && String(e.amtOutMsat || "0") !== "0" ? num(e.amtOutMsat) : num(e && e.amtOut) * 1000;
+  const fee = e && String(e.feeMsat || "0") !== "0" ? num(e.feeMsat) : num(e && e.fee) * 1000;
   return {
     time: ms,
+    ns,
     chanIn: String((e && e.chanIdIn) || ""),
     chanOut: String((e && e.chanIdOut) || ""),
     amtInMsat: amtIn,
@@ -64,7 +166,10 @@ function normalize(e) {
 
 // Which peer each short channel id belongs to, from the open and closed
 // channels: their own scid, the first one of a resized channel, and the alias
-// and confirmed scids a forward may have named instead.
+// and confirmed scids a forward may have named instead. A closed channel that
+// had been resized more than once keeps only its last scid here (its close
+// summary names no earlier one), so a forward over a middle one shows as
+// "Channel <scid>".
 function peerMap(openChannels, closedChannels) {
   const map = new Map();
   const add = (scid, pubkey) => {
@@ -95,37 +200,32 @@ function scidText(scid) {
   }
 }
 
-// The period's totals, its buckets, the outgoing peers that earned the most,
-// and every forward newest first. `peerOf(scid)` names a channel's peer
-// (its public key) or returns "" when the channel isn't known.
-function summarize(events, { period, nowMs, tzOffset, peerOf, top = 5 }) {
-  const { unit, starts, end } = buckets(period, nowMs, tzOffset);
-  const rows = starts.map((start, i) => ({
-    start,
-    end: i + 1 < starts.length ? starts[i + 1] : end,
-    forwards: 0,
-    feeMsat: 0,
-    routedMsat: 0,
-  }));
+// Sums a period's forwards as they are read, oldest first, page by page:
+// totals, columns and peers count every one; only the newest `keep` are held
+// for the list. `peerOf(scid)` names a channel's peer (its public key) or
+// returns "".
+function createSummary({ period, nowMs, tz, peerOf, keep = 5000, top = 5 }) {
+  const { unit, start, end, rows } = buckets(period, nowMs, tz);
+  const cols = rows.map((r) => ({ ...r, forwards: 0, feeMsat: 0, routedMsat: 0 }));
   const totals = { forwards: 0, feeMsat: 0, routedMsat: 0 };
   const byPeer = new Map();
-  const forwards = [];
-  for (const raw of events || []) {
+  let recent = [];
+
+  function add(raw) {
     const e = normalize(raw);
-    if (e.time < starts[0] || e.time > end) {
-      continue;
+    if (e.time < start || e.time > end) {
+      return;
     }
     totals.forwards += 1;
     totals.feeMsat += e.feeMsat;
     totals.routedMsat += e.amtOutMsat;
-    // The last bucket whose start is at or before the event.
-    let b = rows.length - 1;
-    while (b > 0 && rows[b].start > e.time) {
+    let b = cols.length - 1;
+    while (b > 0 && cols[b].start > e.time) {
       b -= 1;
     }
-    rows[b].forwards += 1;
-    rows[b].feeMsat += e.feeMsat;
-    rows[b].routedMsat += e.amtOutMsat;
+    cols[b].forwards += 1;
+    cols[b].feeMsat += e.feeMsat;
+    cols[b].routedMsat += e.amtOutMsat;
 
     const inPeer = peerOf(e.chanIn) || "";
     const outPeer = peerOf(e.chanOut) || "";
@@ -137,20 +237,39 @@ function summarize(events, { period, nowMs, tzOffset, peerOf, top = 5 }) {
     p.routedMsat += e.amtOutMsat;
     byPeer.set(key, p);
 
-    forwards.push({
+    recent.push({
       time: e.time,
+      ns: e.ns,
       in: { pubkey: inPeer, scid: scidText(e.chanIn) },
       out: { pubkey: outPeer, scid: scidText(e.chanOut) },
       amtInMsat: e.amtInMsat,
       amtOutMsat: e.amtOutMsat,
       feeMsat: e.feeMsat,
     });
+    // Trimmed in batches, not on every event.
+    if (recent.length >= keep * 2) {
+      recent = recent.slice(-keep);
+    }
   }
-  forwards.sort((a, b) => b.time - a.time);
-  const topPeers = [...byPeer.values()]
-    .sort((a, b) => b.feeMsat - a.feeMsat || b.forwards - a.forwards || b.routedMsat - a.routedMsat)
-    .slice(0, top);
-  return { period, unit, start: starts[0], end, totals, buckets: rows, topPeers, forwards };
+
+  function result() {
+    const forwards = recent.slice(-keep).sort((a, b) => (BigInt(b.ns) > BigInt(a.ns) ? 1 : BigInt(b.ns) < BigInt(a.ns) ? -1 : 0));
+    const topPeers = [...byPeer.values()]
+      .sort((a, b) => b.feeMsat - a.feeMsat || b.forwards - a.forwards || b.routedMsat - a.routedMsat)
+      .slice(0, top);
+    return { period, unit, start, end, totals, buckets: cols, topPeers, forwards };
+  }
+
+  return { add, result };
 }
 
-module.exports = { PERIODS, buckets, normalize, peerMap, scidText, summarize };
+// The same, for a list of events at once.
+function summarize(events, options) {
+  const s = createSummary(options);
+  for (const e of events || []) {
+    s.add(e);
+  }
+  return s.result();
+}
+
+module.exports = { PERIODS, isPeriod, isZone, localParts, zonedTime, buckets, normalize, peerMap, scidText, createSummary, summarize };

@@ -17,48 +17,70 @@ export function feeUnit(msat) {
   return Number(msat) === 1000 ? "Sat" : "Sats";
 }
 
+// How many decimals feeSats shows for a fee: the one rule for every place a
+// fee appears, so the same fee never reads two ways.
+export function feeDecimals(msat) {
+  const text = feeSats(msat);
+  const dot = text.indexOf(".");
+  return dot === -1 ? 0 : text.length - dot - 1;
+}
+
+// The effective fee rate of a forward, in parts per million of the amount
+// sent on: "2,504 ppm". Empty when nothing was sent on.
+export function feePpm(feeMsat, amtOutMsat) {
+  const out = Number(amtOutMsat) || 0;
+  if (out <= 0) {
+    return "";
+  }
+  return `${Math.round(((Number(feeMsat) || 0) / out) * 1e6).toLocaleString("en-US")} ppm`;
+}
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const two = (n) => String(n).padStart(2, "0");
 
-// A bucket's name, in the viewer's local time: "14:00" for an hour,
-// "Sat 12 Dec" for a day, "Dec 2026" for a month.
-export function bucketLabel(startMs, unit) {
-  const d = new Date(startMs);
+// A column's name from its local date (y, m 0-11, d, h, wd), as the server
+// gives it in the viewer's time zone: "Sat 12 Dec, 07:00 to 08:00" for an
+// hour, "Sat 12 Dec" for a day, "Dec 2026" for a month.
+export function bucketLabel(label, unit) {
+  const l = label || {};
+  const day = `${DAYS[l.wd]} ${l.d} ${MONTHS[l.m]}`;
   if (unit === "hour") {
-    return `${String(d.getHours()).padStart(2, "0")}:00`;
+    return `${day}, ${two(l.h)}:00 to ${two((l.h + 1) % 24)}:00`;
   }
   if (unit === "day") {
-    return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+    return day;
   }
-  return `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  return `${MONTHS[l.m]} ${l.y}`;
 }
 
 // The short label under a column, or "" for the columns left unlabelled so
-// the labels don't crowd: every hour label 6 hours apart, every day of a week,
-// every 7th day of a month (counting back from today), every month.
-export function tickLabel(startMs, unit, index, count) {
-  const d = new Date(startMs);
+// the labels don't crowd: every 6 hours, every day of a week, every 7th day
+// of a month counting back from today, every month.
+export function tickLabel(label, unit, index, count) {
+  const l = label || {};
   if (unit === "hour") {
-    return d.getHours() % 6 === 0 ? `${String(d.getHours()).padStart(2, "0")}:00` : "";
+    return l.h % 6 === 0 ? `${two(l.h)}:00` : "";
   }
   if (unit === "day") {
-    if (count <= 7) {
-      return DAYS[d.getDay()];
+    if (count <= 8) {
+      return DAYS[l.wd];
     }
-    return (count - 1 - index) % 7 === 0 ? `${d.getDate()} ${MONTHS[d.getMonth()]}` : "";
+    return (count - 1 - index) % 7 === 0 ? `${l.d} ${MONTHS[l.m]}` : "";
   }
-  return MONTHS[d.getMonth()];
+  return MONTHS[l.m];
 }
 
-// The chart's top: the largest bucket rounded up to a step that reads well
-// (1, 2 or 5 times a power of ten), so the one gridline carries a clean number.
+// The chart's top: the largest column rounded up to a step that reads well
+// (1, 2, 2.5 or 5 times a power of ten), so the one gridline carries a clean
+// number and the tallest column nearly reaches it.
 export function niceMax(value) {
   const v = Number(value) || 0;
   if (v <= 0) {
     return 0;
   }
   const p = Math.pow(10, Math.floor(Math.log10(v)));
-  for (const m of [1, 2, 5, 10]) {
+  for (const m of [1, 2, 2.5, 5, 10]) {
     if (m * p >= v) {
       return m * p;
     }

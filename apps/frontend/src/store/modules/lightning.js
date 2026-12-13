@@ -51,6 +51,7 @@ const state = () => ({
   // What the node forwarded for other nodes in the last 30 days, for the
   // Summary card: -1 while loading.
   routing30d: { forwards: -1, feeMsat: -1 },
+  routing30dAt: 0,
   numPeers: -1,
   channels: [
     { type: "loading" },
@@ -109,10 +110,13 @@ const mutations = {
   },
 
   setRouting30d(state, totals) {
-    state.routing30d = {
-      forwards: Number(totals && totals.forwards) || 0,
-      feeMsat: Number(totals && totals.feeMsat) || 0,
-    };
+    state.routing30d = totals
+      ? { forwards: Number(totals.forwards) || 0, feeMsat: Number(totals.feeMsat) || 0 }
+      : { forwards: null, feeMsat: null };
+  },
+
+  setRouting30dAt(state, at) {
+    state.routing30dAt = at;
   },
 
   setNumActiveChannels(state, numActiveChannels) {
@@ -296,14 +300,31 @@ const actions = {
     }
   },
 
-  // The last 30 days' routing totals, in the viewer's time zone. The page
-  // asks every few seconds; the backend keeps its answer for 30.
-  async getRouting30d({ commit }) {
-    const res = await API.get(
-      `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?period=30d&limit=0&tz=${new Date().getTimezoneOffset()}`
-    );
-    if (res && res.totals) {
-      commit("setRouting30d", res.totals);
+  // The last 30 days' routing totals, in the viewer's time zone, for the
+  // Summary card: asked at most once a minute (the page polls every few
+  // seconds). Unknown (null) when the node can't say, which hides the row
+  // rather than leaving it loading.
+  async getRouting30d({ commit, state }) {
+    const now = Date.now();
+    if (state.routing30dAt && now - state.routing30dAt < 60 * 1000) {
+      return;
+    }
+    commit("setRouting30dAt", now);
+    let tz = "UTC";
+    try {
+      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch (error) {
+      tz = "UTC";
+    }
+    try {
+      const res = await API.getStrict(
+        `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?period=30d&limit=0&tz=${encodeURIComponent(tz)}`
+      );
+      commit("setRouting30d", res && res.totals);
+    } catch (error) {
+      if (state.routing30d.forwards === -1) {
+        commit("setRouting30d", null);
+      }
     }
   },
 

@@ -5,7 +5,7 @@ const lightningLogic = require("logic/lightning.js");
 const validator = require("utils/validator.js");
 const safeHandler = require("utils/safeHandler");
 const { createRouting } = require("logic/routing.js");
-const { PERIODS } = require("utils/routing.js");
+const { isPeriod, isZone } = require("utils/routing.js");
 const { ValidationError } = require("models/errors.js");
 
 router.post(
@@ -28,26 +28,30 @@ router.post(
 );
 
 // The Routing view: forwards and fees over a period (24h, 7d, 30d, 1y),
-// bucketed in the viewer's time zone (tz: minutes, as the browser's
-// getTimezoneOffset gives it), with one page of the forwards.
+// in the viewer's time zone (tz: an IANA name such as Europe/Berlin), with
+// the forwards before `before` (a forward's time in ns), `limit` of them. fresh=1 reads the log
+// again unless it was read in the last few seconds.
 const routing = createRouting();
 router.get(
   "/routing",
   safeHandler(async (req, res) => {
     const period = String(req.query.period || "30d");
-    const tz = Number(req.query.tz || 0);
-    const offset = Number(req.query.offset || 0);
+    const tz = String(req.query.tz || "UTC");
+    const before = req.query.before === undefined ? undefined : String(req.query.before);
     const limit = req.query.limit === undefined ? 25 : Number(req.query.limit);
-    if (!PERIODS[period]) {
+    if (!isPeriod(period)) {
       throw new ValidationError("Unknown period", 400);
     }
-    if (!Number.isInteger(tz) || tz < -840 || tz > 840) {
-      throw new ValidationError("Bad time zone offset", 400);
+    if (!isZone(tz)) {
+      throw new ValidationError("Unknown time zone", 400);
     }
-    if (!Number.isInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 0 || limit > 100) {
-      throw new ValidationError("Bad page", 400);
+    if (before !== undefined && !/^[1-9][0-9]{0,19}$/.test(before)) {
+      throw new ValidationError("Bad page cursor", 400);
     }
-    res.json(await routing.get({ period, tzOffset: tz, offset, limit }));
+    if (!Number.isInteger(limit) || limit < 0 || limit > 100) {
+      throw new ValidationError("Bad page size", 400);
+    }
+    res.json(await routing.get({ period, tz, before, limit, fresh: req.query.fresh === "1" }));
   })
 );
 
