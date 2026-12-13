@@ -388,6 +388,44 @@ test("an answer read without the channel list is kept only briefly", async () =>
   assert.equal(calls.reads.length, 2, "then read again");
 });
 
+test("the card's totals reuse a kept answer for six minutes; the list doesn't", async () => {
+  const { lnd, calls } = logStub(burst(5, 1));
+  lnd.getClosedChannels = async () => {
+    throw new Error("busy"); // even unnamed: totals carry no names
+  };
+  let clock = NOW;
+  const routing = createRouting({ lnd: () => lnd, now: () => clock });
+  await routing.get({ period: "30d", tz: TZ, limit: 0 });
+  clock += 5 * 60 * 1000;
+  const totals = await routing.get({ period: "30d", tz: TZ, limit: 0 });
+  assert.equal(totals.totals.forwards, 5);
+  assert.equal(calls.reads.length, 1, "the card's next ask is served from the kept answer");
+  await routing.get({ period: "30d", tz: TZ });
+  assert.equal(calls.reads.length, 2, "the view reads again");
+  clock += 6 * 60 * 1000 + 1;
+  await routing.get({ period: "30d", tz: TZ, limit: 0 });
+  assert.equal(calls.reads.length, 3, "and so does the card after six minutes");
+  await routing.get({ period: "30d", tz: TZ, limit: 0, fresh: true });
+  assert.equal(calls.reads.length, 3, "a refresh within seconds still gets the kept answer");
+});
+
+test("each page is asked for with a gRPC deadline", async () => {
+  const { lnd } = logStub(burst(5, 1));
+  const inner = lnd.getForwardingEvents;
+  const seen = [];
+  lnd.getForwardingEvents = async (start, end, offset, max, opts) => {
+    seen.push(opts);
+    return inner(start, end, offset, max);
+  };
+  const routing = createRouting({ lnd: () => lnd, now: () => NOW });
+  await routing.get({ period: "24h", tz: TZ });
+  assert.ok(seen.length > 0);
+  for (const o of seen) {
+    assert.equal(o.raw, true);
+    assert.equal(o.deadlineMs, 60000);
+  }
+});
+
 test("offset time zones are refused: columns must fall on quarter hours", () => {
   const { canonicalZone } = require("utils/routing.js");
   assert.equal(canonicalZone("+05:37"), "");

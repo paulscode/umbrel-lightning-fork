@@ -323,7 +323,10 @@ test("the chart's scale and labels", () => {
   assert.equal(tickLabel(sat, "day", 30, 31), "12 Dec");
   assert.equal(tickLabel(sat, "day", 29, 31), "");
   assert.equal(tickLabel(sat, "day", 23, 31), "12 Dec");
-  assert.equal(tickLabel(sat, "month", 0, 13), "Dec");
+  assert.equal(tickLabel(sat, "month", 0, 13), "Dec '26");
+  assert.equal(tickLabel(sat, "month", 12, 13), "Dec '26");
+  assert.equal(tickLabel(sat, "month", 5, 13), "Dec");
+  assert.equal(tickLabel({ ...sat, y: 2009 }, "month", 0, 13), "Dec '09");
   assert.equal(chartTitle("day"), "Earned per day");
   assert.equal(periodPhrase("7d"), "in the last 7 days");
   // One decimals rule for every fee.

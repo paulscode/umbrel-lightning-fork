@@ -427,7 +427,10 @@ export default {
     },
     tickSide(i) {
       const n = this.data.buckets.length;
-      return i === 0 ? "first" : i === n - 1 ? "last" : "";
+      if (i === 0) return "first";
+      if (i === n - 1) return "last";
+      // Beside a year's edges ("Dec '25"), a narrow screen has no room.
+      return this.data.unit === "month" && (i === 1 || i === n - 2) ? "beside-edge" : "";
     },
     // The first column starts with the period, usually inside its hour,
     // day or month: it says from when.
@@ -677,6 +680,9 @@ export default {
   #routing-modal .routing-meter {
     order: 3;
     flex-basis: 100%;
+  }
+  #routing-modal .routing-tick span.beside-edge {
+    display: none;
   }
 }
 </style>

@@ -8,6 +8,16 @@
 
 <script>
 import { CountUp } from "countup.js";
+
+function localeMarks() {
+  try {
+    const parts = new Intl.NumberFormat().formatToParts(1234567.5);
+    const find = type => (parts.find(p => p.type === type) || {}).value;
+    return { separator: find("group") || "", decimal: find("decimal") || "." };
+  } catch (e) {
+    return { separator: ",", decimal: "." };
+  }
+}
 const typeOf = (type) => (object) =>
   Object.prototype.toString.call(object) === `[object ${type}]`;
 const isFunction = typeOf("Function");
@@ -73,6 +83,11 @@ export default {
         }
       }
       options.decimalPlaces = this.value.decimalPlaces || 0;
+      // Group and mark decimals the way the browser's locale does, as the
+      // rest of the dashboard writes numbers (countup.js defaults to "," and ".").
+      const marks = localeMarks();
+      if (options.separator === undefined) options.separator = marks.separator;
+      if (options.decimal === undefined) options.decimal = marks.decimal;
 
       options.startVal = this.startVal;
 

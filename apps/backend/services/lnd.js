@@ -137,16 +137,23 @@ async function initializeRPCClient() {
 
 // raw: answer the response as lnd's snake_case, skipping the camelCase copy,
 // which on a big response (10,000 forwards) blocks the process for a while.
-async function promiseify(rpcObj, rpcFn, payload, description, { raw = false } = {}) {
+// `deadlineMs` ends the call in gRPC itself after that long, so lnd stops
+// working on an answer nobody waits for any more.
+async function promiseify(rpcObj, rpcFn, payload, description, { raw = false, deadlineMs } = {}) {
   return new Promise((resolve, reject) => {
     try {
-      rpcFn.call(rpcObj, payload, (error, grpcResponse) => {
+      const done = (error, grpcResponse) => {
         if (error) {
           reject(new LndError(`Unable to ${description}`, error));
         } else {
           resolve(raw ? grpcResponse : camelizeKeys(grpcResponse, "_"));
         }
-      });
+      };
+      if (deadlineMs) {
+        rpcFn.call(rpcObj, payload, { deadline: new Date(Date.now() + deadlineMs) }, done);
+      } else {
+        rpcFn.call(rpcObj, payload, done);
+      }
     } catch (error) {
       reject(error);
     }
@@ -392,7 +399,7 @@ function getFeeReport() {
 // lnd's forwarding log between two times (seconds), from indexOffset, at most
 // numMaxEvents of them (lnd's default is 100; it allows 50000). With raw,
 // in lnd's snake_case field names.
-function getForwardingEvents(startTime, endTime, indexOffset, numMaxEvents, { raw = false } = {}) {
+function getForwardingEvents(startTime, endTime, indexOffset, numMaxEvents, { raw = false, deadlineMs } = {}) {
   const rpcPayload = {
     start_time: startTime,
     end_time: endTime,
@@ -408,7 +415,7 @@ function getForwardingEvents(startTime, endTime, indexOffset, numMaxEvents, { ra
       lightning.ForwardingHistory,
       rpcPayload,
       "get forwarding events",
-      { raw }
+      { raw, deadlineMs }
     )
   );
 }

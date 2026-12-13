@@ -74,6 +74,11 @@ export function tickLabel(label, unit, index, count) {
     }
     return (count - 1 - index) % 7 === 0 ? `${l.d} ${MONTHS[l.m]}` : "";
   }
+  // A year spans thirteen columns, so the first and last share a month name;
+  // the edges carry the short year to tell them apart ("Dec '25", "Dec '26").
+  if ((index === 0 || index === count - 1) && Number.isFinite(l.y)) {
+    return `${MONTHS[l.m]} '${two(l.y % 100)}`;
+  }
   return MONTHS[l.m];
 }
 
