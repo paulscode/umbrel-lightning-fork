@@ -282,3 +282,41 @@ test("the maturing sentences, for one reward, several, and none known", () => {
   assert.ok(!isFundsShortfall("insufficient fee"));
   assert.ok(!isFundsShortfall("min relay fee not met"));
 });
+
+const routing = await load("routing");
+
+test("routing fees read as precisely as they need to", () => {
+  const { feeSats, feeUnit } = routing;
+  assert.equal(feeSats(626000), "626");
+  assert.equal(feeSats(2447247), "2,447");
+  assert.equal(feeSats(1001), "1.001");
+  assert.equal(feeSats(1), "0.001");
+  assert.equal(feeSats(0), "0");
+  assert.equal(feeSats(12500), "12.5");
+  assert.equal(feeUnit(1000), "Sat");
+  assert.equal(feeUnit(1001), "Sats");
+});
+
+test("the chart's scale and labels", () => {
+  const { niceMax, tickLabel, bucketLabel, chartTitle, periodPhrase } = routing;
+  assert.equal(niceMax(0), 0);
+  assert.equal(niceMax(2447), 5000);
+  assert.equal(niceMax(1000), 1000);
+  assert.equal(niceMax(0.0042), 0.005);
+  assert.equal(niceMax(11), 20);
+  // Local times: build them from local fields.
+  const noon = new Date(2026, 11, 12, 12).getTime();
+  assert.equal(tickLabel(noon, "hour", 0, 24), "12:00");
+  assert.equal(tickLabel(new Date(2026, 11, 12, 13).getTime(), "hour", 1, 24), "");
+  assert.equal(tickLabel(noon, "day", 0, 7), "Sat");
+  // A month: every 7th day counting back from today (the last column).
+  assert.equal(tickLabel(noon, "day", 29, 30), "12 Dec");
+  assert.equal(tickLabel(noon, "day", 28, 30), "");
+  assert.equal(tickLabel(noon, "day", 22, 30), "12 Dec");
+  assert.equal(tickLabel(noon, "month", 0, 12), "Dec");
+  assert.equal(bucketLabel(noon, "day"), "Sat 12 Dec");
+  assert.equal(bucketLabel(noon, "month"), "Dec 2026");
+  assert.equal(bucketLabel(noon, "hour"), "12:00");
+  assert.equal(chartTitle("day"), "Earned per day");
+  assert.equal(periodPhrase("7d"), "in the last 7 days");
+});

@@ -387,12 +387,17 @@ function getFeeReport() {
   );
 }
 
-function getForwardingEvents(startTime, endTime, indexOffset) {
+// lnd's forwarding log between two times (seconds), from indexOffset, at most
+// numMaxEvents of them (lnd's default is 100; it allows 50000).
+function getForwardingEvents(startTime, endTime, indexOffset, numMaxEvents) {
   const rpcPayload = {
     start_time: startTime,
     end_time: endTime,
     index_offset: indexOffset,
   };
+  if (numMaxEvents) {
+    rpcPayload.num_max_events = numMaxEvents;
+  }
 
   return initializeRPCClient().then(({ lightning }) =>
     promiseify(

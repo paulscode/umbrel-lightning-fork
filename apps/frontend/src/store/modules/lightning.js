@@ -48,6 +48,9 @@ const state = () => ({
   uris: [],
   numPendingChannels: 0,
   numActiveChannels: -1,
+  // What the node forwarded for other nodes in the last 30 days, for the
+  // Summary card: -1 while loading.
+  routing30d: { forwards: -1, feeMsat: -1 },
   numPeers: -1,
   channels: [
     { type: "loading" },
@@ -103,6 +106,13 @@ const mutations = {
 
   setNumPeers(state, numPeers) {
     state.numPeers = numPeers;
+  },
+
+  setRouting30d(state, totals) {
+    state.routing30d = {
+      forwards: Number(totals && totals.forwards) || 0,
+      feeMsat: Number(totals && totals.feeMsat) || 0,
+    };
   },
 
   setNumActiveChannels(state, numActiveChannels) {
@@ -283,6 +293,17 @@ const actions = {
 
     if (balance) {
       commit("setBalance", { confirmed: balance.balance });
+    }
+  },
+
+  // The last 30 days' routing totals, in the viewer's time zone. The page
+  // asks every few seconds; the backend keeps its answer for 30.
+  async getRouting30d({ commit }) {
+    const res = await API.get(
+      `${process.env.VUE_APP_API_BASE_URL}/v1/lnd/lightning/routing?period=30d&limit=0&tz=${new Date().getTimezoneOffset()}`
+    );
+    if (res && res.totals) {
+      commit("setRouting30d", res.totals);
     }
   },
 
